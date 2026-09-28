@@ -624,6 +624,9 @@ async function doAttendance(trip, attendanceJson) {
   //signup colliding) must not leave some signups attended and the trip still Post-Trip
   await sequelize.transaction(async (trans) => {
     //Take attendance of additional participants
+    //TODO: fragile - nothing awaits this until Promise.all below, and its walk-on email check
+    //can reject while getUsers is still pending. With no global unhandledRejection handler
+    //that would crash the process; 40 local runs never hit it (2026-09-28). Await it first.
     const additionalAttendanceProm = attendAdditionalParticipants(additionalParticipants, emails, trip, trans);
     //Change attendance of each participant and increment status of trip
     let attendProms = trip.TripSignUps.map((signup) => {
