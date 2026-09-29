@@ -423,6 +423,19 @@ class ServerTests(unittest.TestCase):
     # /trip/<tripId>/lead/attendance
     # =========================================================================
 
+    def test_34b_lead_attendance_unknown_walk_on_rejected_whole(self):
+        """A walk-on email with no account is a 422, and none of the attendance lands.
+        This check once ran unawaited alongside the other writes; had it rejected while
+        they were pending, nothing would have been listening and the process would crash."""
+        r = post("/trip/9/lead/attendance", {
+            "selectedParticipants": {"alan_wang2@brown.edu": "Attended"},
+            "additionalParticipants": ["Nobody.Here@brown.edu"],
+        })
+        self.assertEqual(r.status_code, 422)
+        self.assertEqual(get("/trip/9").json()["status"], "Post-Trip")
+        status = {p["email"]: p["status"] for p in get("/trip/9/lead/participants").json()}
+        self.assertEqual(status["alan_wang2@brown.edu"], "Selected")
+
     def test_35_lead_attendance_success(self):
         """Take attendance on trip 9 (Post-Trip, past date). User 2 attended, and
         User 3 - seeded Not Selected on this trip - came along as a walk-on, which
@@ -918,8 +931,8 @@ class ServerTests(unittest.TestCase):
 
     UNPAID = ["ada.lovelace@brown.edu", "grace.hopper@brown.edu"]
 
-    def _remind_as_of(self, date):
-        subprocess.run(["node", "test-helpers/remind-payments.mjs", date], check=True, capture_output=True)
+    def _remind_as_of(self, date, *flags):
+        subprocess.run(["node", "test-helpers/remind-payments.mjs", date, *flags], check=True, capture_output=True)
 
     def test_99a_daily_reminder_goes_to_unpaid_attendees_only(self):
         self._remind_as_of("2026-04-23") #Day 3
@@ -957,6 +970,15 @@ class ServerTests(unittest.TestCase):
         self._remind_as_of("2026-04-28") #Day 8
         self._remind_as_of("2026-05-02") #Day after trip 9 (free, class Z) ran
         self.assertEqual(len(all_sent_mail()), before)
+
+    def test_99d_reminder_job_works_when_fired_by_node_cron(self):
+        """node-cron calls each job with a context object; the job must not take it for
+        today's date. Production sent no reminders for a week because of exactly that."""
+        before = len(sent_mail(SUBJ_PAYMENT_DUE + "Unpaid Test Trip"))
+        self._remind_as_of("2026-04-23", "--via-cron") #Day 3, as in test_99a
+        messages = sent_mail(SUBJ_PAYMENT_DUE + "Unpaid Test Trip")
+        self.assertEqual(len(messages), before + 1)
+        self.assertEqual(sorted(messages[-1]["bcc"]), self.UNPAID)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

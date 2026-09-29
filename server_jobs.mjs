@@ -147,7 +147,8 @@ export async function remindPayments(today = new Date()) {
 function jobify(cronString, job) {
     return {
         cronString: cronString,
-        job: job,
+        job: () => job(), //node-cron passes a context object; don't let it land in a job's parameters
+        name: job.name, //So test-helpers/remind-payments.mjs can find its job
     }
 }
 

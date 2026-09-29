@@ -623,11 +623,16 @@ async function doAttendance(trip, attendanceJson) {
   //Every write below shares one transaction: a failure midway (say, a walk-on's
   //signup colliding) must not leave some signups attended and the trip still Post-Trip
   await sequelize.transaction(async (trans) => {
-    //Take attendance of additional participants
-    //TODO: fragile - nothing awaits this until Promise.all below, and its walk-on email check
-    //can reject while getUsers is still pending. With no global unhandledRejection handler
-    //that would crash the process; 40 local runs never hit it (2026-09-28). Await it first.
-    const additionalAttendanceProm = attendAdditionalParticipants(additionalParticipants, emails, trip, trans);
+    //Take attendance of additional participants. Awaited, and every other query below starts
+    //only after the last unrelated await: a write left pending across an await can reject
+    //with nothing listening, which crashes the process (no global unhandledRejection handler)
+    await attendAdditionalParticipants(additionalParticipants, emails, trip, trans);
+    const leaders = await trip.getUsers({
+      through: {
+        where: { tripRole: "Leader" },
+      },
+      transaction: trans,
+    });
     //Change attendance of each participant and increment status of trip
     let attendProms = trip.TripSignUps.map((signup) => {
       let attendance = selectedParticipants[signup.User.email];
@@ -646,19 +651,13 @@ async function doAttendance(trip, attendanceJson) {
       }
     }).flat();
     //Increment trips lead for trip leaders and change trip status to complete
-    const leaders = await trip.getUsers({
-      through: {
-        where: { tripRole: "Leader" },
-      },
-      transaction: trans,
-    });
     const tripsLeadIncrProms = leaders.map(l => {
       l.tripsLead += 1;
       return l.save({ transaction: trans });
     })
     trip.status = "Complete";
     //alterPc(trip, "Attendance", "complete", true);
-    attendProms.push(...tripsLeadIncrProms, additionalAttendanceProm);
+    attendProms.push(...tripsLeadIncrProms);
     await Promise.all(attendProms);
     await trip.save({ transaction: trans });
   });
