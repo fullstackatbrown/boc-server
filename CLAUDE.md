@@ -232,7 +232,10 @@ outing@brown.edu, which forwards to the service Gmail account. `payments/` turns
   per-item unit price. Never a trip. So matching is: the buyer's Participant signups that
   are Selected or Attended, unpaid, on a trip costing exactly that unit price (class price
   or `priceOverride`), oldest trip first. Nearly always that is one signup; when two exist,
-  the buyer owes for both anyway and which is marked first is immaterial. Anything else -
+  the buyer owes for both anyway and which is marked first is immaterial. Only if nothing
+  matches is the same tried on **Waitlisted** signups on Pre-Trip trips: people pay ahead
+  off the waitlist, and a paid waitlister who is never promoted (left Not Selected and
+  `paid` after runTrip) is someone to refund. Anything else -
   unknown email, no signup at that price - is **disregarded**, logged, and never retried:
   the participant paid from an address the site doesn't know, which the Pay popup told them
   not to do, and an admin fixes it by hand (`UPDATE trip_signups SET paid = 1 WHERE ...`).

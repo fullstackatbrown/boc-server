@@ -751,7 +751,8 @@ async function getUnpaidAttendance(fromDate, toDate) {
 //the buyer's Participant signups that are Selected or Attended, unpaid, and on a trip
 //costing exactly unitPrice (class price or override), oldest trip first. That is nearly
 //always one signup; when it isn't, the buyer owes for both anyway and which is marked
-//first doesn't matter. altEmail is the store's optional form field, tried only when the
+//first doesn't matter. Only if none match, the same is tried on Waitlisted signups on
+//Pre-Trip trips, so paying ahead off the waitlist isn't lost (and shows who to refund). altEmail is the store's optional form field, tried only when the
 //checkout address matches no user. Returns the signups marked - empty when nothing
 //matched, in which case the receipt is simply disregarded: paying from an address the
 //site doesn't know is the participant's problem to sort out with an admin.
@@ -769,17 +770,22 @@ async function applyPayment({ email, altEmail, unitPrice, quantity = 1, cartTota
     where: {
       userId: user.id,
       tripRole: "Participant",
-      status: { [Op.in]: ["Selected", "Attended"] },
+      status: { [Op.in]: ["Selected", "Attended", "Waitlisted"] },
       paid: false,
     },
     include: { model: Trip, include: TripClass },
     order: [[Trip, "plannedDate", "ASC"]],
     ...options,
   });
-  const at = (amount) => signups.filter((signup) => Math.abs(tripPrice(signup.Trip) - amount) < 0.005); //FLOAT column
-  let matched = [];
-  if (cartTotal != null && Math.abs(cartTotal - unitPrice * quantity) >= 0.005) matched = at(cartTotal).slice(0, 1);
-  if (!matched.length) matched = at(unitPrice).slice(0, quantity);
+  const match = (candidates) => {
+    const at = (amount) => candidates.filter((signup) => Math.abs(tripPrice(signup.Trip) - amount) < 0.005); //FLOAT column
+    let matched = [];
+    if (cartTotal != null && Math.abs(cartTotal - unitPrice * quantity) >= 0.005) matched = at(cartTotal).slice(0, 1);
+    if (!matched.length) matched = at(unitPrice).slice(0, quantity);
+    return matched;
+  };
+  let matched = match(signups.filter((signup) => signup.status !== "Waitlisted"));
+  if (!matched.length) matched = match(signups.filter((signup) => signup.status === "Waitlisted" && signup.Trip.status === "Pre-Trip"));
   for (const signup of matched) {
     signup.paid = true;
     await signup.save(options);

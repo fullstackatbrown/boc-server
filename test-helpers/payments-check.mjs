@@ -55,6 +55,7 @@ try {
   const twoItem = await trip("PayCheck two-item", "2027-03-25", { priceOverride: 85 }); //bought as G + J in one cart
   const classF = await trip("PayCheck F", "2027-03-30", { class: "F" });
   const waitlisted = await trip("PayCheck C waitlisted", "2027-03-01", { class: "C" });
+  const ranWaitlisted = await trip("PayCheck C run, still waitlisted", "2027-02-01", { class: "C", status: "Post-Trip" });
   const signup = (tripId, fields) =>
     TripSignUp.create({ userId: buyer.id, tripId, tripRole: "Participant", confirmed: true, ...fields }, opt);
   await signup(later.id, { status: "Selected" });
@@ -62,7 +63,8 @@ try {
   await signup(custom.id, { status: "Selected" });
   await signup(twoItem.id, { status: "Selected" });
   await signup(classF.id, { status: "Selected" });
-  await signup(waitlisted.id, { status: "Waitlisted" }); //Sooner than all, but not owed yet
+  await signup(waitlisted.id, { status: "Waitlisted" }); //Sooner than all, but only a fallback
+  await signup(ranWaitlisted.id, { status: "Waitlisted" }); //Trip already run: never matched
 
   const receipt = (fields) => ({ email: "pay_check@brown.edu", altEmail: null, unitPrice: 15, quantity: 1, cartTotal: 15, ...fields });
   const names = (marked) => marked.map((s) => s.Trip.tripName);
@@ -71,7 +73,8 @@ try {
   assert.deepEqual(names(await queries.applyPayment(receipt({ unitPrice: 50, cartTotal: 50 }), opt)), [], "no trip at that price");
   assert.deepEqual(names(await queries.applyPayment(receipt(), opt)), ["PayCheck C sooner"], "oldest eligible at $15");
   assert.deepEqual(names(await queries.applyPayment(receipt(), opt)), ["PayCheck C later"], "next oldest, sooner now paid");
-  assert.deepEqual(names(await queries.applyPayment(receipt(), opt)), [], "nothing left at $15 (waitlisted ignored)");
+  assert.deepEqual(names(await queries.applyPayment(receipt(), opt)), ["PayCheck C waitlisted"], "waitlisted only once nothing else is owed");
+  assert.deepEqual(names(await queries.applyPayment(receipt(), opt)), [], "nothing left at $15 (waitlisted on a run trip ignored)");
   assert.deepEqual(
     names(await queries.applyPayment(receipt({ email: "nobody@example.com", altEmail: "PAY_CHECK@brown.edu", unitPrice: 12.5 }), opt)),
     ["PayCheck override"], "price override, buyer found via the form-field email (case-insensitively)");
@@ -80,7 +83,7 @@ try {
   assert.deepEqual(names(await queries.applyPayment(twoItemCart, opt)), [], "the other product's notification is a no-op");
   assert.deepEqual(names(await queries.applyPayment(receipt({ unitPrice: 30, cartTotal: 80 }), opt)), ["PayCheck F"], "no trip at the cart total, so the unit price");
   const paid = await TripSignUp.count({ where: { userId: buyer.id, paid: true }, ...opt });
-  assert.equal(paid, 5);
+  assert.equal(paid, 6);
   console.log("STAGE 2 ok - matching policy holds");
 } catch (err) {
   console.error("FAIL:", err.message);
