@@ -14,7 +14,9 @@ import { tickPaymentWatcher } from "./payments/watcher.mjs";
 const { Trip } = models;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const BACKUP_DIR = path.join(__dirname, "past_semesters");
+const SEMESTER_DIR = path.join(__dirname, "backups", "past_semesters");
+const TEMP_DIR = path.join(__dirname, "backups", "temp"); //Snapshots taken before automatic deletions
+const TEMP_RETENTION_DAYS = 30;
 
 // async function destroyTrip(trip) {
 //     const signups = await trip.getTripSignUps();
@@ -52,7 +54,6 @@ async function runTrips() {
             }
         }
     });
-    if (tripsToDelete.length > 0) logger.log(`[SERVER DAEMON] Destroyed ${tripsToDelete.length} trips for being open on or past planned date`);
     //Run trips that are due to be run
     const tripsToRun = await Trip.findAll({
         where: {
@@ -67,28 +68,28 @@ async function runTrips() {
     //and running them concurrently fails intermittently with MariaDB 1020 "Record has
     //changed since last read". This runs once a day over a handful of trips, so awaiting
     //each in turn costs nothing and is the difference between reliable and roughly 50/50.
-    for (const trip of tripsToDelete) await destroyTrip(trip);
+    if (tripsToDelete.length > 0) {
+        //No snapshot, no deletion: the trips stay Open and are retried tomorrow
+        try {
+            await temporaryBackup();
+            for (const trip of tripsToDelete) await destroyTrip(trip);
+            logger.log(`[SERVER DAEMON] Destroyed ${tripsToDelete.length} trips for being open on or past planned date`);
+        } catch (error) {
+            logger.log(`[SERVER DAEMON] Destroying trips aborted: ${error.message}`);
+        }
+    }
     for (const trip of tripsToRun) await runTrip(trip);
 }
 
-async function backupDatabase() {
-    const now = new Date();
-    const month = now.getMonth() + 1; // 1-indexed
-    // Each run backs up the semester that just ended. The June run captures the spring of
-    // the current year, but the January run captures the PREVIOUS year's fall - so it must
-    // not use the new calendar year it is running in.
-    const isFall = month <= 5;
-    const season = isFall ? "fall" : "spring";
-    const year = isFall ? now.getFullYear() - 1 : now.getFullYear();
-    const backupPath = path.join(BACKUP_DIR, `${season}_${year}.sql`);
-
-    await fs.mkdir(BACKUP_DIR, { recursive: true });
+async function backupDatabase(backupPath) {
+    await fs.mkdir(path.dirname(backupPath), { recursive: true });
 
     await new Promise((resolve, reject) => {
         const dump = spawn("mariadb-dump", [
             "-h127.0.0.1",
             "-uservice",
             `-p${process.env.MARIADB_SERVICE_PASSWORD}`,
+            "--single-transaction", //Consistent snapshot without locking out the live site
             "boc",
         ]);
 
@@ -117,15 +118,54 @@ async function backupDatabase() {
 }
 
 async function semesterBackup() {
-    logger.log("[SERVER DAEMON] Creating semester database backup");
-    let backupPath;
+    const now = new Date();
+    // Each run backs up the semester that just ended. The June run captures the spring of
+    // the current year, but the January run captures the PREVIOUS year's fall - so it must
+    // not use the new calendar year it is running in.
+    const isFall = now.getMonth() + 1 <= 5;
+    const season = isFall ? "fall" : "spring";
+    const year = isFall ? now.getFullYear() - 1 : now.getFullYear();
+    await loggedBackup("semester", path.join(SEMESTER_DIR, `${season}_${year}.sql`));
+}
+
+//Call right before any automatic deletion. One file per day: a second call that day
+//overwrites the first, which only matters once something deletes more than once a day
+export async function temporaryBackup() {
+    const date = new Date().toISOString().slice(0, 10);
+    return loggedBackup("temporary", path.join(TEMP_DIR, `temp_boc_${date}.sql`));
+}
+
+async function loggedBackup(kind, backupPath) {
+    logger.log(`[SERVER DAEMON] Creating ${kind} database backup`);
     try {
-        backupPath = await backupDatabase();
+        await backupDatabase(backupPath);
     } catch (error) {
         logger.log(`[SERVER DAEMON] Database backup failed: ${error.message}`);
         throw error;
     }
     logger.log(`[SERVER DAEMON] Backup successfully written to ${backupPath}`);
+    return backupPath;
+}
+
+//Only touches temp_boc_*.sql, so anything else put in temp/ by hand survives
+export async function pruneTemporaryBackups() {
+    const cutoff = Date.now() - TEMP_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+    let files;
+    try {
+        files = await fs.readdir(TEMP_DIR);
+    } catch (error) {
+        if (error.code === "ENOENT") return; //Nothing has been backed up yet
+        throw error;
+    }
+    let pruned = 0;
+    for (const file of files.filter((f) => /^temp_boc_.*\.sql$/.test(f))) {
+        const filePath = path.join(TEMP_DIR, file);
+        if ((await fs.stat(filePath)).mtimeMs < cutoff) {
+            await fs.unlink(filePath);
+            pruned++;
+        }
+    }
+    if (pruned > 0) logger.log(`[SERVER DAEMON] Pruned ${pruned} temporary backup(s) older than ${TEMP_RETENTION_DAYS} days`);
 }
 
 //Attended-but-unpaid participants hear from us every day for a week after the trip, then
@@ -155,6 +195,7 @@ function jobify(cronString, job) {
 export default [
     jobify("0 5 * * *", runTrips), //Tick status of all trips being run on a given day to Post-Trip at 5am that morning
     jobify("0 0 1 1,6 *", semesterBackup), //Back up database between semesters (ie. Jan 1st and June 1st)
+    jobify("0 3 * * 0", pruneTemporaryBackups), //Weekly, Sundays 3am UTC: delete temporary backups past their retention
     jobify("0 4 * * *", tickPaymentWatcher), //Safety net for the push-based receipt watcher: reconnect if Gmail dropped us, catch anything missed
     jobify("0 14 * * *", remindPayments), //Payment reminders at 10am Providence, when people read mail - not at 1am with the trip jobs
 ]
