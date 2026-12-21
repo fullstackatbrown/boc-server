@@ -409,7 +409,7 @@ async function runLottery(trip) {
   let winnaEmails = [];
   let waitEmails = [];
   let wompEmails = [];
-  let winnaProms = winnaWinnas
+  let winnas = winnaWinnas
     .map((w) => {
       //Recall w[0] is lottery # and w[1] is index
       const signup = trip.TripSignUps[w[1]];
@@ -417,32 +417,37 @@ async function runLottery(trip) {
       const user = signup.User;
       if (user.lotteryWeight > 1) user.lotteryWeight = 1; // Reset elevated lotteryWeights to 1
       winnaEmails.push(user.email);
-      return [user.save(), signup.save()];
+      return [user, signup];
     })
     .flat();
-  let waitProms = waitlisters
+  let waiters = waitlisters
     .map((w) => {
       const signup = trip.TripSignUps[w[1]];
       signup.status = "Waitlisted";
       const user = signup.User;
       //No effect on lottery weights for being waitlisted; can gets kicked down the road
       waitEmails.push(user.email);
-      return signup.save();
+      return signup;
     });
-  let wompProms = wompWomps
+  let womps = wompWomps
     .map((l) => {
       const signup = trip.TripSignUps[l[1]];
       signup.status = "Not Selected";
       const user = signup.User;
       user.lotteryWeight += REJECTIONBUF; //Add lottery compensation for not being selected
       wompEmails.push(user.email);
-      return [user.save(), signup.save()];
+      return [user, signup];
     })
     .flat();
   trip.status = "Pre-Trip";
   alterPc(trip, "Lottery", "complete", true);
-  await Promise.all(winnaProms.concat(waitProms.concat(wompProms)));
-  await trip.save();
+  await sequelize.transaction(async (transaction) => {
+    //Lock the trip so a simultaneous second run waits here, then finds it no longer Open
+    const current = await Trip.findByPk(trip.id, { transaction, lock: transaction.LOCK.UPDATE });
+    if (current.status != "Open") throw new IllegalOperationError("The lottery has already been run for this trip");
+    for (const instance of [...winnas, ...waiters, ...womps]) await instance.save({ transaction });
+    await trip.save({ transaction });
+  });
   return {
     accepted: winnaEmails,
     waitlisted: waitEmails, 
@@ -623,6 +628,9 @@ async function doAttendance(trip, attendanceJson) {
   //Every write below shares one transaction: a failure midway (say, a walk-on's
   //signup colliding) must not leave some signups attended and the trip still Post-Trip
   await sequelize.transaction(async (trans) => {
+    //Lock the trip so a simultaneous second submission waits here, then finds it Complete
+    const current = await Trip.findByPk(trip.id, { transaction: trans, lock: trans.LOCK.UPDATE });
+    if (current.status != "Post-Trip") throw new IllegalOperationError("Attendance has already been taken for this trip");
     //Take attendance of additional participants. Awaited, and every other query below starts
     //only after the last unrelated await: a write left pending across an await can reject
     //with nothing listening, which crashes the process (no global unhandledRejection handler)
