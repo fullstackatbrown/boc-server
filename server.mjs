@@ -83,10 +83,17 @@ try {
 //MIDDLEWARE
 //
 
-//Logs method and origin of incoming requests
-async function logRequest(req, _res, next) {
-  //req.ip is the X-Forwarded-For client behind nginx, and the socket address otherwise
-  logger.log(`${req.method} request for ${req.path} received from ${req.ip}`);
+//Logs each request once it ends: outcome, duration, and who sent it - the signed-in user if
+//authenticate identified one, else the IP. Logged on close rather than arrival because that is
+//when the user is known; a request still open when the process dies is never logged
+function logRequest(req, res, next) {
+  const start = Date.now();
+  const ip = req.ip; //X-Forwarded-For client behind nginx, else the socket address - read now, as an aborted socket loses it
+  res.on("close", () => {
+    const outcome = res.writableFinished ? res.statusCode : "aborted by client";
+    const who = req.logName ? `by ${req.logName}` : `from ${ip}${req.tokenRejected ? " (token rejected)" : ""}`;
+    logger.log(`${req.method} ${req.originalUrl.split("?")[0]} -> ${outcome} in ${Date.now() - start}ms ${who}`);
+  });
   next();
 }
 
@@ -168,6 +175,7 @@ async function authenticate(req, res, next) {
 
     //If no error occurs, we attach the user's id and continue
     req.userId = user.id;
+    req.logName = `${user.firstName} ${user.lastName} (#${user.id})`;
     next();
   } catch (error) {
     // Continue as if the user is not authenticated
@@ -177,6 +185,7 @@ async function authenticate(req, res, next) {
     // - User sent a valid token that was associated with a non Brown or RISD account (frontend shouldn't let people complete login without a Brown or RISD account, so this shouldn't happen)
 
     //logger.log("Authentication for user failed: " + error);
+    if (req.headers.authorization) req.tokenRejected = true; //The frontend only sends one when signed in, so this is usually an expired session
     next();
   }
 }
