@@ -3,7 +3,7 @@ import { createWriteStream, promises as fs } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import moment from "moment";
-import logger from "./logger.mjs";
+import logger, { LOG_ARCHIVE_DIR } from "./logger.mjs";
 import { notifyPaymentReminder, notifyUnpaidHandoff } from "./email-client/notifications.mjs";
 import queries from "./queries.mjs";
 const { runTrip, getUnpaidAttendance } = queries; //This also threads the model-database-sync through queries for safe db interaction
@@ -17,6 +17,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SEMESTER_DIR = path.join(__dirname, "backups", "past_semesters");
 const TEMP_DIR = path.join(__dirname, "backups", "temp"); //Snapshots taken before automatic deletions
 const TEMP_RETENTION_DAYS = 30;
+const LOG_RETENTION_MONTHS = 6;
 
 // async function destroyTrip(trip) {
 //     const signups = await trip.getTripSignUps();
@@ -147,25 +148,33 @@ async function loggedBackup(kind, backupPath) {
     return backupPath;
 }
 
-//Only touches temp_boc_*.sql, so anything else put in temp/ by hand survives
-export async function pruneTemporaryBackups() {
-    const cutoff = Date.now() - TEMP_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+export function pruneTemporaryBackups() {
+    return pruneOlderThan(TEMP_DIR, /^temp_boc_.*\.sql$/, moment().subtract(TEMP_RETENTION_DAYS, "days"), "temporary backup");
+}
+
+//Same schedule as semesterBackup, so a log can outlive LOG_RETENTION_MONTHS by up to five months
+export function pruneLogBackups() {
+    return pruneOlderThan(LOG_ARCHIVE_DIR, /^log_.*\.txt\.gz$/, moment().subtract(LOG_RETENTION_MONTHS, "months"), "log backup");
+}
+
+//Deletes files in dir matching pattern last modified before cutoff; anything else put there by hand survives
+async function pruneOlderThan(dir, pattern, cutoff, kind) {
     let files;
     try {
-        files = await fs.readdir(TEMP_DIR);
+        files = await fs.readdir(dir);
     } catch (error) {
         if (error.code === "ENOENT") return; //Nothing has been backed up yet
         throw error;
     }
     let pruned = 0;
-    for (const file of files.filter((f) => /^temp_boc_.*\.sql$/.test(f))) {
-        const filePath = path.join(TEMP_DIR, file);
-        if ((await fs.stat(filePath)).mtimeMs < cutoff) {
+    for (const file of files.filter((f) => pattern.test(f))) {
+        const filePath = path.join(dir, file);
+        if ((await fs.stat(filePath)).mtimeMs < cutoff.valueOf()) {
             await fs.unlink(filePath);
             pruned++;
         }
     }
-    if (pruned > 0) logger.log(`[SERVER DAEMON] Pruned ${pruned} temporary backup(s) older than ${TEMP_RETENTION_DAYS} days`);
+    if (pruned > 0) logger.log(`[SERVER DAEMON] Pruned ${pruned} ${kind}(s) from before ${cutoff.format("YYYY-MM-DD")}`);
 }
 
 //Attended-but-unpaid participants hear from us every day for a week after the trip, then
@@ -195,6 +204,7 @@ function jobify(cronString, job) {
 export default [
     jobify("0 5 * * *", runTrips), //Tick status of all trips being run on a given day to Post-Trip at 5am that morning
     jobify("0 0 1 1,6 *", semesterBackup), //Back up database between semesters (ie. Jan 1st and June 1st)
+    jobify("0 0 1 1,6 *", pruneLogBackups), //Alongside semesterBackup: delete archived logs older than six months
     jobify("0 3 * * 0", pruneTemporaryBackups), //Weekly, Sundays 3am UTC: delete temporary backups past their retention
     jobify("0 4 * * *", tickPaymentWatcher), //Safety net for the push-based receipt watcher: reconnect if Gmail dropped us, catch anything missed
     jobify("0 14 * * *", remindPayments), //Payment reminders at 10am Providence, when people read mail - not at 1am with the trip jobs

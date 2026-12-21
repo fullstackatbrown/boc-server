@@ -44,9 +44,9 @@ Annotated Abbreviated File Tree:
 |   parses the scrubbed receipts in test-helpers/receipts/ and checks the matching policy
 |   inside a rolled-back transaction, without touching Gmail; remind-payments.mjs runs the
 |   daily payment-reminder job as of a given date, which is how verify.py replays a week.
-| - logger.mjs - Creates logger for live logging of server behavior; writes to ./log.txt, which is truncated on each server start (only server.mjs should call logger.start())
+| - logger.mjs - Creates logger for live logging of server behavior; writes to ./log.txt; each server start gzips the previous log into backups/logs/log_<start>_<end>.txt.gz and begins a fresh one (only server.mjs should call logger.start())
 | - errors.mjs - Defines four custom errors used by web server: AuthError (401), NonexistenceError (404), InvalidDataError (422), IllegalOperationError (403)
-| - server_jobs.mjs - Creates cron jobs run on web server for scheduled database actions: re-checks the payment watcher at 4am; runs/destroys trips daily at 5am; sends payment reminders at 14:00 UTC; backs up the database to backups/past_semesters/ on Jan 1 and Jun 1; snapshots it to backups/temp/ (`temporaryBackup`) right before any automatic deletion, and prunes those snapshots weekly after 30 days
+| - server_jobs.mjs - Creates cron jobs run on web server for scheduled database actions: re-checks the payment watcher at 4am; runs/destroys trips daily at 5am; sends payment reminders at 14:00 UTC; backs up the database to backups/past_semesters/ on Jan 1 and Jun 1; snapshots it to backups/temp/ (`temporaryBackup`) right before any automatic deletion, and prunes those snapshots weekly after 30 days; on Jan 1 / Jun 1 also deletes archived logs older than six months
 | - destroyer.mjs - Defines destroyTrip and destroyUser methods designed to be run *manually* by database admin (not imported elsewhere)
 | - requirement.txt - Python dependencies for verify.py
 | DOCUMENTATION FILES:
@@ -55,7 +55,7 @@ Annotated Abbreviated File Tree:
 | - database_diagram.sql, pages_and_reqs.txt - both stale; models.mjs is the real schema
 | OTHER FILES:
 | - migrations/ - Directory where .sql database migration files are stored
-| - backups/ - Database dumps written by server_jobs.mjs (contents gitignored): past_semesters/ holds the Jan 1 / Jun 1 semester backups, kept forever; temp/ holds `temp_boc_<date>.sql` snapshots taken before automatic deletions, pruned after 30 days. A new job that deletes data must call `temporaryBackup()` first, and skip the deletion if it throws.
+| - backups/ - Database dumps written by server_jobs.mjs (contents gitignored): past_semesters/ holds the Jan 1 / Jun 1 semester backups, kept forever; temp/ holds `temp_boc_<date>.sql` snapshots taken before automatic deletions, pruned after 30 days; logs/ holds gzipped previous logs archived by `logger.start()`, pruned after six months. A new job that deletes data must call `temporaryBackup()` first, and skip the deletion if it throws.
 | - listserv-additions.txt - append-only file of emails collected by /user/listserv-add
 
 ## Domain Model Notes
