@@ -34,7 +34,7 @@ Annotated Abbreviated File Tree:
 |     alternative from one source, so the two can never drift.
 | - payments/ - Records trip payments from Brown Marketplace receipts. See "Payment Tracking" below.
 |   - receipt.mjs - Pure parser: raw TouchNet notification -> { orderNumber, tripClass,
-|     unitPrice, quantity, email, altEmail }. Throws on anything unrecognised.
+|     unitPrice, quantity, cartTotal, email, altEmail, firstName, lastName }. Throws on anything unrecognised.
 |   - watcher.mjs - Holds an IMAP IDLE connection on the Gmail label BOC/Receipts, and on
 |     each push parses, labels BOC/Processed, then calls queries.applyPayment. Off unless
 |     PAYMENT_WATCH=1.
@@ -235,10 +235,18 @@ outing@brown.edu, which forwards to the service Gmail account. `payments/` turns
   the buyer owes for both anyway and which is marked first is immaterial. Only if nothing
   matches is the same tried on **Waitlisted** signups on Pre-Trip trips: people pay ahead
   off the waitlist, and a paid waitlister who is never promoted (left Not Selected and
-  `paid` after runTrip) is someone to refund. Anything else -
-  unknown email, no signup at that price - is **disregarded**, logged, and never retried:
-  the participant paid from an address the site doesn't know, which the Pay popup told them
-  not to do, and an admin fixes it by hand (`UPDATE trip_signups SET paid = 1 WHERE ...`).
+  `paid` after runTrip) is someone to refund.
+- **Finding the buyer:** the checkout address, else the form's `altEmail`, else the *one*
+  user whose first and last name equal the form's (two namesakes match nobody). The name
+  step catches aliases (`Romi@brown.edu`); the matched account is emailed that a payment
+  was recorded by name, so a wrong match gets flagged. It can't help receipts with no form
+  name - 38 of 207 from Sept-Dec 2026, Romi's $0 Class H ones among them.
+- Anything else is **disregarded**, logged, and never retried - but the checkout address is
+  emailed once per order (Reply-To outing@brown.edu), whether no user matched, only a
+  namesake did, or a known user owes nothing at that price. Most such receipts are trips run
+  off the website, so the email walks through the cases; a payer on an alias is asked to
+  reply with their account's address, and an admin then fixes it by hand
+  (`UPDATE trip_signups SET paid = 1 WHERE ...`).
 - **Use item prices, never the charged total.** 89 of the first 131 orders used a financial-aid
   promo code, most bringing the total to $0.00.
 - **One notification per product, not per order.** A cart with two trip classes produces two

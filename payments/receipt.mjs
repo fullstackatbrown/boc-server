@@ -12,7 +12,9 @@
 //    code, mostly bringing "Total:" to $0.00. The item row's Unit Price identifies the trip.
 //  - The body is a single quoted-printable text/html part. "Order:" and "Contact Email:"
 //    (the checkout address) are always present; some products add a form "Email Address:"
-//    field, kept as a fallback. Two item-table layouts exist ("Item Stock Number Quantity
+//    field, kept as a fallback, and most (169 of 207 from Sept to Dec 2026) a form "First
+//    Name: ... Last Name: ... Phone Number:" block, the last resort for matching a buyer
+//    whose checkout address the site doesn't know. Two item-table layouts exist ("Item Stock Number Quantity
 //    Unit Price Detail Total" until Sept 2026, "Item Quantity Unit Price Total" since).
 //
 //Throws on anything it doesn't recognise. A throw means the template changed (or the
@@ -27,6 +29,7 @@ const SUBJECT = /Outing Club-Class ([A-Z]) trip Ordered/i;
 const ITEM_TABLE = /Unit Price(?: Detail)? Total (.*?) Subtotal:/;
 const ITEM_ROW = /Outing Club-Class ([A-Z]) trip\b.*?\b(\d+) \$([\d.]+) \$[\d.]+/gi;
 const EMAIL = /\S+@\S+/;
+const FORM_NAME = /First Name:\s*(.+?)\s+Last Name:\s*(.+?)\s+Phone Number:/; //Lazy, so multi-word names survive
 
 //RFC 5322 header block -> { name: [values] }, names lowercased, folded lines unfolded
 function parseHeaders(block) {
@@ -62,9 +65,9 @@ function htmlToText(html) {
 }
 
 //Takes the raw RFC 822 source as a Buffer or string. Returns
-//  { orderNumber, tripClass, unitPrice, quantity, cartTotal, email, altEmail }
-//with emails lowercased, altEmail null when the product has no form field, and cartTotal
-//the sum of unit price x quantity over every item in the cart.
+//  { orderNumber, tripClass, unitPrice, quantity, cartTotal, email, altEmail, firstName, lastName }
+//with emails lowercased, altEmail and the names null when the product has no form fields,
+//and cartTotal the sum of unit price x quantity over every item in the cart.
 export function parseReceipt(source) {
   //latin1 keeps one char per byte so quoted-printable escapes decode correctly
   const raw = Buffer.isBuffer(source) ? source.toString("latin1") : source;
@@ -94,6 +97,8 @@ export function parseReceipt(source) {
   const email = emailField("Contact Email");
   if (!email) throw new Error("no contact email");
 
+  const name = text.match(FORM_NAME);
+
   const table = text.match(ITEM_TABLE)?.[1];
   if (!table) throw new Error("no item table");
   const tripClass = subject[1].toUpperCase();
@@ -109,5 +114,7 @@ export function parseReceipt(source) {
     cartTotal: rows.reduce((sum, r) => sum + Number(r[3]) * Number(r[2]), 0),
     email,
     altEmail: emailField("Email Address"),
+    firstName: name?.[1] ?? null,
+    lastName: name?.[2] ?? null,
   };
 }

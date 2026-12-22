@@ -17,15 +17,16 @@ const DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "receipts");
 const read = (name) => fs.readFile(path.join(DIR, `receipt-${name}.eml`));
 
 // STAGE 1 - parsing
+const named = { firstName: "Test Dude", lastName: "Test Dude" }; //The scrubbed form's name fields
 const expected = {
   //Sept 2026 template: "Stock Number" inline, no promo
-  single: { orderNumber: "943032", tripClass: "C", unitPrice: 15, quantity: 1, cartTotal: 15, email: "test@du.de", altEmail: "test@du.de" },
+  single: { orderNumber: "943032", tripClass: "C", unitPrice: 15, quantity: 1, cartTotal: 15, email: "test@du.de", altEmail: "test@du.de", ...named },
   //Older template, financial-aid promo brings Total to $0.00 - unit price must still be read
-  promo: { orderNumber: "927935", tripClass: "A", unitPrice: 5, quantity: 1, cartTotal: 5, email: "test2@du.de", altEmail: "test2@du.de" },
+  promo: { orderNumber: "927935", tripClass: "A", unitPrice: 5, quantity: 1, cartTotal: 5, email: "test2@du.de", altEmail: "test2@du.de", ...named },
   //Two-item cart (F + J); this is the F notification, and the cart total is F + J
-  cart: { orderNumber: "926389", tripClass: "F", unitPrice: 30, quantity: 1, cartTotal: 80, email: "test@du.de", altEmail: "test@du.de" },
+  cart: { orderNumber: "926389", tripClass: "F", unitPrice: 30, quantity: 1, cartTotal: 80, email: "test@du.de", altEmail: "test@du.de", ...named },
   //Lowercase "trip" product with no form fields
-  nofields: { orderNumber: "921440", tripClass: "H", unitPrice: 40, quantity: 1, cartTotal: 40, email: "test2@du.de", altEmail: null },
+  nofields: { orderNumber: "921440", tripClass: "H", unitPrice: 40, quantity: 1, cartTotal: 40, email: "test2@du.de", altEmail: null, firstName: null, lastName: null },
 };
 for (const [name, want] of Object.entries(expected)) {
   assert.deepEqual(parseReceipt(await read(name)), want, `receipt-${name}.eml`);
@@ -67,7 +68,7 @@ try {
   await signup(ranWaitlisted.id, { status: "Waitlisted" }); //Trip already run: never matched
 
   const receipt = (fields) => ({ email: "pay_check@brown.edu", altEmail: null, unitPrice: 15, quantity: 1, cartTotal: 15, ...fields });
-  const names = (marked) => marked.map((s) => s.Trip.tripName);
+  const names = ({ marked }) => marked.map((s) => s.Trip.tripName);
 
   assert.deepEqual(names(await queries.applyPayment(receipt({ email: "stranger@brown.edu" }), opt)), [], "unknown buyer");
   assert.deepEqual(names(await queries.applyPayment(receipt({ unitPrice: 50, cartTotal: 50 }), opt)), [], "no trip at that price");
@@ -81,7 +82,18 @@ try {
   const twoItemCart = receipt({ unitPrice: 50, quantity: 1, cartTotal: 85 }); //the J notification of a G + J cart
   assert.deepEqual(names(await queries.applyPayment(twoItemCart, opt)), ["PayCheck two-item"], "multi-item cart matches at the cart total");
   assert.deepEqual(names(await queries.applyPayment(twoItemCart, opt)), [], "the other product's notification is a no-op");
-  assert.deepEqual(names(await queries.applyPayment(receipt({ unitPrice: 30, cartTotal: 80 }), opt)), ["PayCheck F"], "no trip at the cart total, so the unit price");
+  //Name fallback: only when no address matches, and only for exactly one user with that name
+  await User.create({ firstName: "Twin", lastName: "Name", email: "twin_one@brown.edu", role: "Participant" }, opt);
+  await User.create({ firstName: "Twin", lastName: "Name", email: "twin_two@brown.edu", role: "Participant" }, opt);
+  const twins = await queries.applyPayment(receipt({ email: "twin@brown.edu", firstName: "Twin", lastName: "Name" }), opt);
+  assert.equal(twins.user, null, "two namesakes match nobody");
+  const nameless = await queries.applyPayment(receipt({ email: "alias@brown.edu" }), opt);
+  assert.equal(nameless.user, null, "unknown address and no form name match nobody");
+  const alias = await queries.applyPayment(receipt({ email: "alias@brown.edu", firstName: "PAY", lastName: "check", unitPrice: 30, cartTotal: 80 }), opt);
+  assert.deepEqual([names(alias), alias.byName, alias.user.email], [["PayCheck F"], true, "pay_check@brown.edu"],
+    "an alias is matched by its unique name (case-insensitively), and flagged byName");
+  const byAddress = await queries.applyPayment(receipt({ firstName: "Twin", lastName: "Name" }), opt);
+  assert.equal(byAddress.byName, false, "the address wins over the form name");
   const paid = await TripSignUp.count({ where: { userId: buyer.id, paid: true }, ...opt });
   assert.equal(paid, 6);
   console.log("STAGE 2 ok - matching policy holds");

@@ -760,20 +760,27 @@ async function getUnpaidAttendance(fromDate, toDate) {
 //costing exactly unitPrice (class price or override), oldest trip first. That is nearly
 //always one signup; when it isn't, the buyer owes for both anyway and which is marked
 //first doesn't matter. Only if none match, the same is tried on Waitlisted signups on
-//Pre-Trip trips, so paying ahead off the waitlist isn't lost (and shows who to refund). altEmail is the store's optional form field, tried only when the
-//checkout address matches no user. Returns the signups marked - empty when nothing
-//matched, in which case the receipt is simply disregarded: paying from an address the
-//site doesn't know is the participant's problem to sort out with an admin.
+//Pre-Trip trips, so paying ahead off the waitlist isn't lost (and shows who to refund).
+//The buyer is the user with the checkout address, else the store form's altEmail, else
+//the ONE user whose first and last name match the form's (an alias like Romi@brown.edu
+//finds nobody by address; two namesakes match nobody, never a guess). Returns
+//{ user, byName, marked }: user null when nobody matched, byName when only the name did,
+//and marked the signups marked paid - empty if the user owes nothing at that price.
 //A multi-item cart is first tried as one payment of cartTotal, since trips priced above
 //any single item are bought as two items in one cart. Idempotent when both products
 //notify: the second email finds no unpaid trip at the cart total and falls through to
 //unitPrice. Accepted edge: a buyer with such a trip AND another unpaid trip at one of
 //the item prices could have the second email mark the other trip - they owe for both.
 //`options` is passed through to Sequelize so tests can run inside a transaction.
-async function applyPayment({ email, altEmail, unitPrice, quantity = 1, cartTotal }, options = {}) {
+async function applyPayment({ email, altEmail, unitPrice, quantity = 1, cartTotal, firstName, lastName }, options = {}) {
   let user = await User.findOne({ where: { email }, ...options });
   if (!user && altEmail) user = await User.findOne({ where: { email: altEmail }, ...options });
-  if (!user) return [];
+  let byName = false;
+  if (!user && firstName && lastName) {
+    const namesakes = await User.findAll({ where: { firstName, lastName }, limit: 2, ...options }); //Collation ignores case
+    if (namesakes.length === 1) [user, byName] = [namesakes[0], true];
+  }
+  if (!user) return { user: null, byName, marked: [] };
   const signups = await TripSignUp.findAll({
     where: {
       userId: user.id,
@@ -798,7 +805,7 @@ async function applyPayment({ email, altEmail, unitPrice, quantity = 1, cartTota
     signup.paid = true;
     await signup.save(options);
   }
-  return matched;
+  return { user, byName, marked: matched };
 }
 
 //TODO: add and test route

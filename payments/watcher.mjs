@@ -22,6 +22,7 @@ import "dotenv/config";
 import logger from "../logger.mjs";
 import queries from "../queries.mjs";
 import { parseReceipt } from "./receipt.mjs";
+import { notifyPaidByName, notifyPaymentUnmatched } from "../email-client/notifications.mjs";
 
 const SINCE = new Date(process.env.PAYMENT_WATCH_SINCE);
 //Why the watcher is off, or null when it is on. server.mjs turns this into a startup warning.
@@ -40,6 +41,10 @@ let reconnectDelay = RECONNECT_MIN_MS;
 let reconnectTimer = null;
 let running = false;
 let rerun = false;
+//Orders whose buyer was told their payment matched nothing. A cart sends one receipt per
+//product, so this keeps it to one email per order. Small, and a restart losing it costs nothing:
+//handled receipts are labelled and never seen again.
+const toldUnmatched = new Set();
 
 function log(msg) { return logger.log(`[PAYMENTS] ${msg}`); }
 
@@ -61,13 +66,20 @@ async function processReceipts() {
       try { receipt = parseReceipt(msg.source); }
       catch (err) { await log(`uid ${uid}: NOT PROCESSED, parse failed: ${err.message}`); continue; }
       await client.messageCopy(range, PROCESSED, { uid: true });
-      const marked = await queries.applyPayment(receipt);
+      const { user, byName, marked } = await queries.applyPayment(receipt);
       const who = `order ${receipt.orderNumber} ${receipt.email} class ${receipt.tripClass} $${receipt.unitPrice}`;
       if (marked.length) {
         const trips = marked.map((s) => `trip ${s.tripId} "${s.Trip.tripName}"`).join(", ");
-        await log(`${who} -> paid ${trips}`);
+        await log(`${who} -> paid ${trips}${byName ? ` (matched by name to ${user.email}, who has been told)` : ""}`);
+        if (byName) await notifyPaidByName(marked[0].Trip, receipt, user);
       } else {
-        await log(`${who} -> no matching user/signup, disregarded`);
+        //Nobody owes at that price: no account, a namesake (not revealed), or a known account
+        const knownAccount = Boolean(user && !byName);
+        await log(`${who} -> ${knownAccount ? `${user.email} owes nothing at that price` : "no matching user"}, disregarded (buyer told)`);
+        if (!toldUnmatched.has(receipt.orderNumber)) {
+          toldUnmatched.add(receipt.orderNumber);
+          await notifyPaymentUnmatched(receipt, { knownAccount });
+        }
       }
     }
   } catch (err) {
