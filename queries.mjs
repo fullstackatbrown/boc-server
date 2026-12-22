@@ -478,6 +478,31 @@ async function addParticipant(trip, addJson = {}) {
   return { success : promoted.length, added: promoted.map((ps) => ps.User.email) };
 }
 
+//A leader adding someone by email - usually an invited driver - bypassing the lottery and
+//waitlist order. Their signup, whatever its status, becomes Selected and confirmed (they
+//were invited, so there is nothing to confirm); max size is not enforced, since invitees
+//are often extras. They need an account already: one is made by signing in to the site.
+const addByEmailFields = ["email"];
+async function addByEmail(trip, addJson) {
+  if (!validFields(addJson, addByEmailFields) || typeof addJson.email !== "string")
+    throw new InvalidDataError("Request body must have just the field 'email'");
+  const email = addJson.email.trim().toLowerCase();
+  return sequelize.transaction(async (transaction) => {
+    //Locked like attendance, so a double submit waits and then finds them already Selected
+    const current = await Trip.findByPk(trip.id, { transaction, lock: transaction.LOCK.UPDATE });
+    if (current.status != "Pre-Trip") throw new IllegalOperationError("May only add participants by email while the trip is in Pre-Trip phase");
+    const user = await User.findOne({ where: { email }, transaction });
+    if (!user) throw new NonexistenceError(`No account exists for ${email} - they need to sign in to the site once to make one`);
+    const signup = await TripSignUp.findOne({ where: { tripId: trip.id, userId: user.id }, transaction });
+    if (signup?.tripRole == "Leader") throw new IllegalOperationError(`${email} is leading this trip`);
+    if (signup?.status == "Selected") throw new IllegalOperationError(`${email} is already on this trip`);
+    const selected = { status: "Selected", confirmed: true };
+    if (signup) await signup.update(selected, { transaction }); //Waitlisted or Not Selected: (tripId, userId) is the key, so update in place
+    else await TripSignUp.create({ tripId: trip.id, userId: user.id, tripRole: "Participant", ...selected }, { transaction });
+    return { added: email };
+  });
+}
+
 const removeJsonFields = ["email"];
 async function removeParticipant(trip, removeJson) {
   if (!validFields(removeJson, removeJsonFields)) throw new InvalidDataError("Request body must just have the field 'email'");
@@ -845,6 +870,7 @@ export default {
   runLottery,
   addParticipant,
   removeParticipant,
+  addByEmail,
   runTrip,
   cancelTrip,
   doAttendance,

@@ -27,6 +27,7 @@ const {
   openTrip,
   addParticipant,
   removeParticipant,
+  addByEmail,
   runLottery,
   cancelTrip,
   doAttendance,
@@ -412,6 +413,12 @@ tripRouter.post(
     const result = await addParticipant(req.Trip, req.body);
     await notifyWaitlistPromotion(req.Trip, result.added);
     res.status(200).json(result);
+  })
+);
+tripRouter.post(
+  "/lead/add-by-email",
+  asyncHandler(async (req, res) => {
+    res.status(200).json(await addByEmail(req.Trip, req.body));
   })
 );
 tripRouter.post(

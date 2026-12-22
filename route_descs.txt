@@ -78,6 +78,12 @@ EXPRESS ROUTES:                         METHOD: AUTH REQUIRED:  BODY:           
                                                                                 status and turns it into Not Selected). Can only be performed if the trip
                                                                                 status is currently Pre-Trip and the specified email matches a selected
                                                                                 participant.
+/trip/<tripId>/lead/add-by-email        POST    Trip Leader     {email}         Adds the user with "email" to the trip as Selected and confirmed, bypassing the
+                                                                                lottery and waitlist (an invited driver, say). Pre-Trip only (403 otherwise). Any
+                                                                                existing signup (Waitlisted, Not Selected) is updated in place. 403 if they are
+                                                                                already Selected or lead this trip; 404 if no account has that email (accounts
+                                                                                are only made by signing in). Max size is not enforced, nobody is emailed.
+                                                                                Returns {added: email}.
 /trip/<tripId>/lead/attendance          POST    Trip Leader     Attendance Json Updates status of attendant participants and noshows, updating lottery
                                                                                 weights accordingly. Deletes signup instances of excused absents.
                                                                                 Increments tripsLead for all trip leaders. Sets trip status to Complete.

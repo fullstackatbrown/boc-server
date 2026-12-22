@@ -420,6 +420,54 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(r.status_code, 422)
 
     # =========================================================================
+    # /trip/<tripId>/lead/add-by-email
+    # =========================================================================
+    # Trip 8 (Pre-Trip, led by User 1) after test_34: User 2 Not Selected, User 3 Selected.
+
+    def _trip8_participant(self, email):
+        return next((p for p in get("/trip/8/lead/participants").json() if p["email"] == email), None)
+
+    def test_34a1_add_by_email_requires_this_trips_leader(self):
+        """Only this trip's leaders: not a participant, not a site Admin (User 2) who
+        doesn't lead it, and not someone signed out."""
+        for email in ["test@du.de", "alan_wang2@brown.edu"]:
+            with as_user(email):
+                r = post("/trip/8/lead/add-by-email", {"email": "grace.hopper@brown.edu"})
+            self.assertEqual(r.status_code, 401, email)
+        with as_user(None):
+            r = post("/trip/8/lead/add-by-email", {"email": "alan_wang2@brown.edu"})
+        self.assertEqual(r.status_code, 401)
+
+    def test_34a2_add_by_email_reselects_existing_signup(self):
+        """User 2 was removed (Not Selected); adding them back updates that signup."""
+        r = post("/trip/8/lead/add-by-email", {"email": " Alan_Wang2@brown.edu "})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json(), {"added": "alan_wang2@brown.edu"})
+        p = self._trip8_participant("alan_wang2@brown.edu")
+        self.assertEqual((p["status"], p["confirmed"]), ("Selected", True))
+
+    def test_34a3_add_by_email_rejects_the_already_selected_and_leaders(self):
+        r = post("/trip/8/lead/add-by-email", {"email": "alan_wang2@brown.edu"})
+        self.assertEqual(r.status_code, 403)
+        r = post("/trip/8/lead/add-by-email", {"email": "william_l_stone@brown.edu"})
+        self.assertEqual(r.status_code, 403)
+
+    def test_34a4_add_by_email_never_creates_accounts(self):
+        """No account is a 404, and asking to create one is just a malformed body."""
+        r = post("/trip/8/lead/add-by-email", {"email": "jamie_rivera3@brown.edu"})
+        self.assertEqual(r.status_code, 404)
+        r = post("/trip/8/lead/add-by-email", {"email": "jamie_rivera3@brown.edu", "create": True})
+        self.assertEqual(r.status_code, 422)
+        self.assertIsNone(self._trip8_participant("jamie_rivera3@brown.edu"))
+
+    def test_34a5_add_by_email_bad_requests(self):
+        """Malformed bodies are 422, and only Pre-Trip trips (trip 9 is Post-Trip) accept additions."""
+        for body in [{}, {"email": 5}, {"email": "x@brown.edu", "extra": 1}]:
+            self.assertEqual(post("/trip/8/lead/add-by-email", body).status_code, 422, body)
+        r = post("/trip/9/lead/add-by-email", {"email": "alan_wang2@brown.edu"})
+        self.assertEqual(r.status_code, 403)
+
+    # =========================================================================
     # /trip/<tripId>/lead/attendance
     # =========================================================================
 
