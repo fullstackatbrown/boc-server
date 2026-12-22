@@ -343,10 +343,17 @@ class ServerTests(unittest.TestCase):
         })
         self.assertEqual(r.status_code, 200)
 
-    def test_27_lead_alter_pricing_change_after_staging_returns_422(self):
-        """Changing class on a Pre-Trip trip (trip 8) must fail with 422."""
-        r = post("/trip/8/lead/alter", {"class": "A"})
-        self.assertEqual(r.status_code, 422)
+    def test_27_lead_alter_allowed_at_any_stage(self):
+        """Price and other details stay editable past Staging: Pre-Trip trip 8 and
+        Post-Trip trip 9 both take a repricing plus another field, then are restored."""
+        for trip_id in (8, 9):
+            before = get(f"/trip/{trip_id}").json()
+            r = post(f"/trip/{trip_id}/lead/alter", {"priceOverride": 12.5, "maxSize": before["maxSize"] + 1})
+            self.assertEqual(r.status_code, 200, trip_id)
+            after = get(f"/trip/{trip_id}").json()
+            self.assertEqual((after["priceOverride"], after["maxSize"]), (12.5, before["maxSize"] + 1))
+            r = post(f"/trip/{trip_id}/lead/alter", {"priceOverride": before["priceOverride"], "maxSize": before["maxSize"]})
+            self.assertEqual(r.status_code, 200, trip_id)
 
     # =========================================================================
     # /trip/<tripId>/lead/open  (success — after alter added blurb)
@@ -841,6 +848,14 @@ class ServerTests(unittest.TestCase):
         self.assertNotIn("](", m["html"])
         #A cancellation must never link to the trip page - the trip is gone
         self.assertNotIn("/trips/view", m["html"])
+
+    def test_82a_new_leader_converts_a_participants_signup(self):
+        """Making a participant (User 2, an Admin, Selected on trip 8) a co-leader turns
+        their signup into a Leader one - it used to collide with it instead."""
+        r = post("/trip/8/lead/alter", {"newLeader": "alan_wang2@brown.edu"})
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("alan_wang2@brown.edu", [l["email"] for l in get("/trip/8").json()["leaders"]])
+        self.assertNotIn("alan_wang2@brown.edu", [p["email"] for p in get("/trip/8/lead/participants").json()])
 
     def test_83_cancel_as_non_leader_returns_401(self):
         """Deliberately a failure case, so trip 8 survives for later tests."""

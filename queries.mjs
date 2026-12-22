@@ -312,18 +312,10 @@ async function taskUpdate(trip, taskJson) {
 let tripUpdateFields = [...tripCreationFields.slice(1), "waitlistSize", "newLeader"];
 async function tripUpdate(trip, alterJson) {
   //Sanitize
+  //Editable at any stage, price included: leaders hit too many edge cases for a lock to help.
+  //Repricing leaves `paid` alone, and receipts arriving afterwards match the new price.
   if (!validFields(alterJson, tripUpdateFields))
     throw new InvalidDataError("Some provided fields invalid");
-  if ((alterJson.class || alterJson.priceOverride) && trip.status !== "Staging")
-    throw new InvalidDataError("Can't change trip pricing once out of Staging");
-  if (
-    ["Pre-Trip", "Post-Trip", "Complete"].includes(trip.status) &&
-    !(Object.keys(alterJson).length == 1 && alterJson.plannedDate)
-  ) {
-    throw new InvalidDataError(
-      "Cannot change any trip properties besides plannedDate after reaching Pre-Trip status",
-    );
-  }
   //Update trip
   if (alterJson.newLeader) {
     try { await addLeader(trip, alterJson.newLeader); }
@@ -334,7 +326,6 @@ async function tripUpdate(trip, alterJson) {
   return trip.save();
 }
 
-//NEEDS ACTUAL TESTING
 async function addLeader(trip, leaderEmail) { //This is an unexposed function - used by tripUpdate
   //Find leader
   let newLeader = await User.findOne({
@@ -352,7 +343,7 @@ async function addLeader(trip, leaderEmail) { //This is an unexposed function - 
     }
   });
   if (signup && (signup.tripRole == "Leader")) throw new InvalidDataError("Provided leader to add is already a trip leader");
-  else if (signup && (signup.tripRole == "Particpant")) { //If they are currently a participant, turn them into a leader
+  else if (signup && (signup.tripRole == "Participant")) { //If they are currently a participant, turn them into a leader
     Object.assign(signup, {
       tripRole: "Leader",
       status: null, 

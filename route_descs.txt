@@ -44,10 +44,10 @@ EXPRESS ROUTES:                         METHOD: AUTH REQUIRED:  BODY:           
                                                                                 are marked complete, sets trip status to Complete. Note: "Lottery" and
                                                                                 "Attendance" are automated tasks whose complete field cannot be manually
                                                                                 toggled (they are marked complete automatically by the server).
-/trip/<tripId>/lead/alter               POST    Trip Leader     Alter Json      Modifies the data associated with the trip at <tripId> accordingly. Only
-                                                                                plannedDate may be editted once trip is in Pre-Trip state (and nothing may
-                                                                                be editted after that). class/priceOverride may not be editted once Open
-                                                                                status is reached.
+/trip/<tripId>/lead/alter               POST    Trip Leader     Alter Json      Modifies the data associated with the trip at <tripId> accordingly, at any
+                                                                                trip status (price included - repricing doesn't touch `paid`). "newLeader"
+                                                                                (an email with the Leader or Admin role) adds a co-leader, converting their
+                                                                                participant signup if they have one.
 /trip/<tripId>/lead/open                POST    Trip Leader     N/A             Sets trip status to Open, assuming its current status is Staging. May not
                                                                                 be performed if blurb or sentenceDesc is still null (not completed).
 /trip/<tripId>/lead/lottery             POST    Trip Leader     N/A             Selects up to the max_size of the trip at <tripId> participants who have
