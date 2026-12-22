@@ -4,9 +4,9 @@ import path from "path";
 import { fileURLToPath } from "url";
 import moment from "moment";
 import logger, { LOG_ARCHIVE_DIR } from "./logger.mjs";
-import { notifyPaymentReminder, notifyUnpaidHandoff } from "./email-client/notifications.mjs";
+import { notifyPaymentReminder, notifyUnpaidHandoff, notifyAutoDeletion } from "./email-client/notifications.mjs";
 import queries from "./queries.mjs";
-const { runTrip, getUnpaidAttendance } = queries; //This also threads the model-database-sync through queries for safe db interaction
+const { runTrip, getUnpaidAttendance, getLeaderEmails } = queries; //This also threads the model-database-sync through queries for safe db interaction
 import models from "./models.mjs";
 import { Op } from "sequelize";
 import sequelize from "./sequelize.mjs"; //The connection itself - destroyTrip opens a transaction on it
@@ -73,7 +73,13 @@ async function runTrips() {
         //No snapshot, no deletion: the trips stay Open and are retried tomorrow
         try {
             await temporaryBackup();
-            for (const trip of tripsToDelete) await destroyTrip(trip);
+            for (const trip of tripsToDelete) {
+                //Gathered first: the signups saying who led it go with the trip
+                const leaders = await getLeaderEmails(trip);
+                const signups = await trip.countTripSignUps({ where: { tripRole: "Participant" } });
+                await destroyTrip(trip);
+                await notifyAutoDeletion(trip, leaders, signups);
+            }
             logger.log(`[SERVER DAEMON] Destroyed ${tripsToDelete.length} trips for being open on or past planned date`);
         } catch (error) {
             logger.log(`[SERVER DAEMON] Destroying trips aborted: ${error.message}`);

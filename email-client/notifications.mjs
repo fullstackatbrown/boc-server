@@ -183,6 +183,20 @@ ${knownAccount ? "" : `
 ${SIGNOFF}`,
 });
 
+//To the leaders of a trip runTrips deleted overnight for still being Open on its date.
+//Nobody else hears about it, and the temporary backup taken just before is what makes a
+//restore possible - so it says both.
+const autoDeleted = (trip, signups) => ({
+  subject: `REMOVED - ${trip.tripName}`,
+  text: `${trip.tripName}, planned for ${when(trip)}, was still open for signups on its planned date (its lottery was never run), so the website removed it automatically overnight${signups ? `, along with its ${signups} participant signup${signups === 1 ? "" : "s"}. None of those participants have been told.` : "."}
+
+If the trip went ahead anyway, or this wasn't meant to happen, reply to this email: a backup was taken just before the removal, so the trip can be restored for about a month afterwards.
+
+To avoid this in future, run the lottery from the trip page before the trip date.
+
+The Brown Outing Club website`,
+});
+
 //Deliberately links to the trips page, not the trip page: by the time this sends, the
 //trip has been deleted and its page would 404.
 const cancelled = (trip) => ({
@@ -284,4 +298,10 @@ export async function notifyPaidByName(trip, receipt, user) {
 
 export async function notifyPaymentUnmatched(receipt, { knownAccount = false } = {}) {
   await sendMail({ to: receipt.email, replyTo: CLUB_EMAIL, ...paymentUnmatched(receipt, { knownAccount }) });
+}
+
+//Takes the leader list rather than looking it up, as notifyTripCancellation does: the trip is gone by now
+export async function notifyAutoDeletion(trip, leaders, signups) {
+  if (leaders.length === 0) return;
+  await sendMail({ to: leaders, replyTo: CLUB_EMAIL, ...autoDeleted(trip, signups) });
 }

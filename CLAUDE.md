@@ -151,9 +151,10 @@ can't tell you.
   `added`, `doAttendance`'s `{attended, noShow}`); the route handler passes that to
   notifications.mjs. Keeping it out of queries.mjs is what lets scripts and cron call those
   functions without mailing anyone — but a cron job *may* legitimately want to notify, so
-  don't read this as "routes only". `server_jobs.mjs` has two candidates today: `runTrip`
-  drops every remaining waitlister to Not Selected at 5am, and `destroyTrip` deletes Open
-  trips past their date along with their signups. Neither tells anyone.
+  don't read this as "routes only". In `server_jobs.mjs`, `runTrips` emails the leaders
+  of each Open trip it deletes past its date (gathered before the delete; participants are
+  not told), while `runTrip` drops every remaining waitlister to Not Selected at 5am and
+  tells nobody.
 - **Recipient lists come from the query function, never re-derived from `req.body`.**
   `doAttendance` deletes excused absences and filters walk-ons who were already selected;
   anything recomputing that from the request will disagree with the database.

@@ -91,7 +91,7 @@ function logRequest(req, res, next) {
   const ip = req.ip; //X-Forwarded-For client behind nginx, else the socket address - read now, as an aborted socket loses it
   res.on("close", () => {
     const outcome = res.writableFinished ? res.statusCode : "aborted by client";
-    const who = req.logName ? `by ${req.logName}` : `from ${ip}${req.tokenRejected ? " (token rejected)" : ""}`;
+    const who = req.logName ? `by ${req.logName}` : `from ${ip}${req.authFailure ? ` (${req.authFailure})` : ""}`;
     logger.log(`${req.method} ${req.originalUrl.split("?")[0]} -> ${outcome} in ${Date.now() - start}ms ${who}`);
   });
   next();
@@ -135,13 +135,17 @@ function e2eProfile(token) {
   };
 }
 
+//Google normally answers in well under a second; past this the request proceeds signed out
+//rather than hanging until nginx gives up at 60s
+const GOOGLE_TIMEOUT_MS = 5000;
+
 //Checks authentication of incoming requests
 async function authenticate(req, res, next) {
+  // Use the token to fetch data from an external API
+  const token = req.headers.authorization?.split(" ")[1];
+  if (!token) return next(); //Signed out (or a scanner) - nothing for Google to check
   try {
-    // Use the token to fetch data from an external API
-    const token = req.headers.authorization?.split(" ")[1];
-
-    // If the token is not a valid google token (or was not supplied), this axios request will fail.
+    // If the token is not a valid google token, this axios request will fail.
     // A test-identity token short-circuits the Google call with an equivalent profile.
     const profile =
       e2eProfile(token) ??
@@ -149,7 +153,8 @@ async function authenticate(req, res, next) {
         await axios.get("https://www.googleapis.com/oauth2/v1/userinfo?alt=json", {
           headers: {
             Authorization: `Bearer ${token}`
-          }
+          },
+          signal: AbortSignal.timeout(GOOGLE_TIMEOUT_MS), //axios's own `timeout` can miss a connection that never answers
         })
       ).data;
 
@@ -180,12 +185,13 @@ async function authenticate(req, res, next) {
   } catch (error) {
     // Continue as if the user is not authenticated
     // Reasons we might have gotten here: 
-    // - User did not send a token (ie. was looking for content on an unprotected route (standard practice!) OR sent a malformed request to a protected route)
+    // - Google didn't answer within GOOGLE_TIMEOUT_MS
     // - User sent an invalid token (shouldn't happen under usual circumstances)
     // - User sent a valid token that was associated with a non Brown or RISD account (frontend shouldn't let people complete login without a Brown or RISD account, so this shouldn't happen)
 
     //logger.log("Authentication for user failed: " + error);
-    if (req.headers.authorization) req.tokenRejected = true; //The frontend only sends one when signed in, so this is usually an expired session
+    //The frontend only sends a token when signed in, so a rejection is usually an expired session
+    req.authFailure = error.code === "ERR_CANCELED" ? "Google timed out" : "token rejected";
     next();
   }
 }
@@ -628,23 +634,21 @@ app.use(async (err, _req, res, _next) => {
 });
 
 //Handle global errors without shutting the whole program down
-/*
-process.on("unhandledRejection", (reason, promise) => {
-  let trace = '';
-  if (reason instanceof Error) { trace = reason.stack }
-  let err_msg = `FAILED PROMISE: ${promise} occurred because ${reason}\n${trace}`;
-  console.error(err_msg);
-  logger.log(err_msg);
+//A stray rejected promise is logged, not fatal: the request it belonged to has already
+//failed or finished, and crashing would take every other request down with it
+process.on("unhandledRejection", (reason) => {
+  const msg = `UNHANDLED REJECTION: ${reason instanceof Error ? reason.stack : reason}`;
+  console.error(msg);
+  logger.log(msg);
 });
-process.on("uncaughtException", (reason, exception_origin) => {
-  let trace = '';
-  if (reason instanceof Error) { trace = reason.stack }
-  let err_msg = `EXCEPTION THROWN: ${exception_origin} occurred because ${reason}\n${trace}`;
-  console.error(err_msg);
-  logger.log(err_msg);
+//A thrown exception leaves the process in an unknown state, so log it and exit. systemd
+//restarts the server, and logger.start() archives this log with the trace in it
+process.on("uncaughtException", async (err) => {
+  const msg = `UNCAUGHT EXCEPTION: ${err instanceof Error ? err.stack : err}`;
+  console.error(msg);
+  await logger.log(msg).catch(() => {});
+  process.exit(1);
 });
-*/
-
 //Initialize all server jobs
 jobs.forEach((job) => cron.schedule(job.cronString, job.job));
 
