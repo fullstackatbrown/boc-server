@@ -4,6 +4,7 @@ import models from "./models.mjs";
 const { User, Trip, TripSignUp, TripClass } = models;
 import errors from "./errors.mjs";
 import { promises as fs } from "fs";
+import { createHmac, timingSafeEqual } from "crypto";
 const {
   AuthError,
   NonexistenceError,
@@ -143,6 +144,7 @@ async function getTripData(tripId, userId) {
         },
       });
       trip.setDataValue("participants", participants);
+      trip.setDataValue("waiverKey", waiverKey(trip.id)); //For the waiver page link leaders send the administrator
     }
   }
   trip.setDataValue("userData", userData);
@@ -254,6 +256,7 @@ async function getTripParticipants(trip) {
       status: signup.status,
       confirmed: signup.confirmed,
       paid: signup.paid,
+      waiver: signup.waiver,
     });
     delete participant["TripSignUp"];
     return participant;
@@ -470,9 +473,10 @@ async function addParticipant(trip, addJson = {}) {
 }
 
 //A leader adding someone by email - usually an invited driver - bypassing the lottery and
-//waitlist order. Their signup, whatever its status, becomes Selected and confirmed (they
-//were invited, so there is nothing to confirm); max size is not enforced, since invitees
-//are often extras. They need an account already: one is made by signing in to the site.
+//waitlist order. Their signup, whatever its status, becomes Selected; confirming is left to
+//them, since that is how they sign the waiver (a waitlister who already signed stays
+//confirmed). Max size is not enforced, since invitees are often extras. They need an account
+//already: one is made by signing in to the site.
 const addByEmailFields = ["email"];
 async function addByEmail(trip, addJson) {
   if (!validFields(addJson, addByEmailFields) || typeof addJson.email !== "string")
@@ -487,7 +491,7 @@ async function addByEmail(trip, addJson) {
     const signup = await TripSignUp.findOne({ where: { tripId: trip.id, userId: user.id }, transaction });
     if (signup?.tripRole == "Leader") throw new IllegalOperationError(`${email} is leading this trip`);
     if (signup?.status == "Selected") throw new IllegalOperationError(`${email} is already on this trip`);
-    const selected = { status: "Selected", confirmed: true };
+    const selected = { status: "Selected" };
     if (signup) await signup.update(selected, { transaction }); //Waitlisted or Not Selected: (tripId, userId) is the key, so update in place
     else await TripSignUp.create({ tripId: trip.id, userId: user.id, tripRole: "Participant", ...selected }, { transaction });
     return { added: email };
@@ -730,9 +734,56 @@ async function isSignedUp(userId, tripId) {
   return !signup ? false : true;
 }
 
-async function confirmSignup(signup) {
+//Signing the trip waiver IS confirming: a Selected participant confirms their spot, a
+//Waitlisted one their interest. Allowed through Post-Trip because the trip ticks over at
+//5am on its date, and people often sign at the meeting point. Signing twice is refused, so
+//the first signature and its date stand.
+const confirmFields = ["signature"];
+const MAX_SIGNATURE = 100;
+async function confirmSignup(signup, confirmJson) {
+  if (!validFields(confirmJson, confirmFields) || typeof confirmJson.signature !== "string")
+    throw new InvalidDataError("Request body must have just the field 'signature' (the participant's typed full name)");
+  const signature = confirmJson.signature.trim();
+  if (!signature || signature.length > MAX_SIGNATURE)
+    throw new InvalidDataError(`Signature must be 1-${MAX_SIGNATURE} characters`);
+  const trip = await Trip.findByPk(signup.tripId);
+  if (!["Pre-Trip", "Post-Trip"].includes(trip.status) || !["Selected", "Waitlisted"].includes(signup.status))
+    throw new IllegalOperationError("Only selected or waitlisted participants can sign the waiver, before attendance is taken");
+  if (signup.waiver) throw new IllegalOperationError("You have already signed the waiver for this trip");
+  signup.waiver = { signature, signedAt: new Date().toISOString() };
   signup.confirmed = true;
-  return signup.save()
+  return signup.save();
+}
+
+//The waiver page's key: derived from the trip id and a server secret rather than stored, so
+//it can never leak through the many routes that return trip rows. Null (and the page
+//unavailable) when WAIVER_LINK_SECRET is unset. Changing the secret retires every link.
+function waiverKey(tripId) {
+  const secret = process.env.WAIVER_LINK_SECRET;
+  return secret ? createHmac("sha256", secret).update(`waivers:${tripId}`).digest("base64url").slice(0, 24) : null;
+}
+
+//What the administrator's waiver page shows: the people going on the trip (Selected, or
+//Attended once attendance is in) and their waivers. Any wrong key is a 404, like a missing trip.
+async function getWaivers(tripId, key) {
+  const expected = waiverKey(tripId);
+  const given = Buffer.from(String(key ?? ""));
+  if (!expected || given.length !== expected.length || !timingSafeEqual(given, Buffer.from(expected)))
+    throw new NonexistenceError("No waiver page at this link");
+  const trip = await Trip.findByPk(tripId);
+  if (!trip || !["Pre-Trip", "Post-Trip", "Complete"].includes(trip.status))
+    throw new NonexistenceError("No waiver page at this link");
+  const signups = await trip.getTripSignUps({
+    where: { tripRole: "Participant", status: { [Op.in]: ["Selected", "Attended"] } },
+    include: { model: User, attributes: ["firstName", "lastName", "email"] },
+  });
+  return {
+    tripName: trip.tripName,
+    plannedDate: trip.plannedDate,
+    plannedEndDate: trip.plannedEndDate,
+    status: trip.status,
+    participants: signups.map((s) => ({ firstName: s.User.firstName, lastName: s.User.lastName, email: s.User.email, waiver: s.waiver })),
+  };
 }
 
 async function cancelSignup(signup) {
@@ -862,6 +913,7 @@ export default {
   addParticipant,
   removeParticipant,
   addByEmail,
+  getWaivers,
   runTrip,
   cancelTrip,
   doAttendance,

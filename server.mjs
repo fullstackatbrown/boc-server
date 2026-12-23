@@ -28,6 +28,7 @@ const {
   addParticipant,
   removeParticipant,
   addByEmail,
+  getWaivers,
   runLottery,
   cancelTrip,
   doAttendance,
@@ -447,8 +448,16 @@ tripRouter.post(
 tripRouter.post(
   "/participate/confirm",
   asyncHandler(async (req, res) => {
-    await confirmSignup(req.Signup);
+    await confirmSignup(req.Signup, req.body);
     res.sendStatus(200);
+  })
+);
+//The page leaders send the administrator. Login-only like the rest of /trip/:id/*, plus the
+//trip's key - together the equivalent of a Brown-only "anyone with the link" sheet
+tripRouter.get(
+  "/waivers",
+  asyncHandler(async (req, res) => {
+    res.status(200).json(await getWaivers(req.tripId, req.query.key));
   })
 );
 tripRouter.post(
@@ -697,6 +706,12 @@ app.listen(PORT, async () => {
     startupWarning(
       `${PAYMENT_WATCH_DISABLED} - NO PAYMENTS WILL BE RECORDED from Marketplace receipts. ` +
       "Set PAYMENT_WATCH=1 and PAYMENT_WATCH_SINCE=<go-live date> to enable.");
+  }
+  if (!process.env.WAIVER_LINK_SECRET) {
+    startupWarning(
+      "WAIVER_LINK_SECRET is unset - trip waiver pages are unavailable and leaders get no " +
+      "link to send the administrator. Set it to a long random string, and never change it " +
+      "casually: doing so retires every waiver link already sent.");
   }
   tickPaymentWatcher(); //No-op when disabled
 });

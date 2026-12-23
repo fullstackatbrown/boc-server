@@ -453,6 +453,13 @@ class ServerTests(unittest.TestCase):
         p = self._trip8_participant("alan_wang2@brown.edu")
         self.assertEqual((p["status"], p["confirmed"]), ("Selected", True))
 
+    def test_34a2b_add_by_email_leaves_confirming_to_them(self):
+        """Confirming is signing the waiver, so a newly added participant isn't confirmed."""
+        r = post("/trip/8/lead/add-by-email", {"email": "test2@du.de"})
+        self.assertEqual(r.status_code, 200)
+        p = self._trip8_participant("test2@du.de")
+        self.assertEqual((p["status"], p["confirmed"], p["waiver"]), ("Selected", False, None))
+
     def test_34a3_add_by_email_rejects_the_already_selected_and_leaders(self):
         r = post("/trip/8/lead/add-by-email", {"email": "alan_wang2@brown.edu"})
         self.assertEqual(r.status_code, 403)
@@ -522,17 +529,44 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(r.status_code, 403)
 
     # =========================================================================
-    # /trip/<tripId>/participate/confirm + cancel (+ the removed pay route)
-    # Run in order on trip 3, where User 1 is a Participant in default_insts.
+    # /trip/<tripId>/participate/confirm (signing the waiver) + /waivers + cancel
+    # Trip 3 is Open, with User 1 Signed Up. On trip 8 (Pre-Trip) by now User 2 and
+    # User 3 are Selected, neither has signed, and User 4 was added in test_34a2b.
     # =========================================================================
 
-    def test_38_participate_confirm_success(self):
-        r = post("/trip/3/participate/confirm")
-        self.assertEqual(r.status_code, 200)
-        signups = get("/user/profile").json()["TripSignUps"]
-        trip3 = next((s for s in signups if s["tripId"] == 3), None)
-        self.assertIsNotNone(trip3)
-        self.assertTrue(trip3["confirmed"])
+    def test_38_participate_confirm_needs_a_signature_and_the_right_stage(self):
+        self.assertEqual(post("/trip/3/participate/confirm").status_code, 422)
+        self.assertEqual(post("/trip/3/participate/confirm", {"signature": "  "}).status_code, 422)
+        self.assertEqual(post("/trip/3/participate/confirm", {"signature": "x" * 101}).status_code, 422)
+        #Open trip: the lottery hasn't run, so there is nothing to confirm yet
+        self.assertEqual(post("/trip/3/participate/confirm", {"signature": "William Stone"}).status_code, 403)
+
+    def test_38a_signing_the_waiver_confirms(self):
+        with as_user("test@du.de"):
+            r = post("/trip/8/participate/confirm", {"signature": "  Test Dude "})
+            self.assertEqual(r.status_code, 200)
+            me = get("/trip/8").json()["userData"]
+            self.assertTrue(me["confirmed"])
+            self.assertEqual(me["waiver"]["signature"], "Test Dude")
+            self.assertRegex(me["waiver"]["signedAt"], r"^\d{4}-\d{2}-\d{2}T")
+            #The first signature stands
+            self.assertEqual(post("/trip/8/participate/confirm", {"signature": "Someone Else"}).status_code, 403)
+
+    def test_38b_waiver_page_needs_login_and_the_trips_key(self):
+        key = get("/trip/8").json()["waiverKey"]
+        self.assertIsInstance(key, str)
+        with as_user("ada.lovelace@brown.edu"): #Any signed-in Brown/RISD account, like the administrator
+            r = get(f"/trip/8/waivers?key={key}")
+            self.assertEqual(r.status_code, 200)
+            waivers = {p["email"]: p["waiver"] for p in r.json()["participants"]}
+            self.assertEqual(waivers["test@du.de"]["signature"], "Test Dude")
+            self.assertIsNone(waivers["alan_wang2@brown.edu"])
+            self.assertEqual(r.json()["tripName"], "Pre-Trip Test Trip")
+            self.assertEqual(get(f"/trip/8/waivers?key={key}x").status_code, 404)
+            self.assertEqual(get("/trip/8/waivers").status_code, 404)
+            self.assertEqual(get(f"/trip/3/waivers?key={key}").status_code, 404) #Another trip's key
+        with as_user(None):
+            self.assertEqual(get(f"/trip/8/waivers?key={key}").status_code, 401)
 
     def test_39_participate_pay_route_removed(self):
         """Payment is recorded from Marketplace receipts (payments/), never self-reported."""

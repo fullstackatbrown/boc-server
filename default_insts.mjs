@@ -305,7 +305,8 @@ const { User, Trip, TripSignUp, TripClass } = models;
     let ts7  = TripSignUp.create({ userId: 2, tripId: 8, tripRole: "Participant", status: "Selected",   confirmed: 1 });
     let ts8  = TripSignUp.create({ userId: 3, tripId: 8, tripRole: "Participant", status: "Waitlisted", confirmed: 1 });
     let ts9  = TripSignUp.create({ userId: 1, tripId: 9, tripRole: "Leader" });
-    let ts10 = TripSignUp.create({ userId: 2, tripId: 9, tripRole: "Participant", status: "Selected",   confirmed: 1, paid: 1 });
+    //Confirmed signups carry the waiver they confirmed with
+    let ts10 = TripSignUp.create({ userId: 2, tripId: 9, tripRole: "Participant", status: "Selected",   confirmed: 1, paid: 1, waiver: { signature: "Alan Wang", signedAt: "2026-04-28T18:02:11.000Z" } });
     let ts11 = TripSignUp.create({ userId: 1, tripId: 3, tripRole: "Participant", status: "Signed Up" });
     // User 3 lost the trip 9 lottery but turns up anyway: attendance must update this row, not recreate it
     let ts11b = TripSignUp.create({ userId: 3, tripId: 9, tripRole: "Participant", status: "Not Selected" });
@@ -323,8 +324,9 @@ const { User, Trip, TripSignUp, TripClass } = models;
     let ts19 = TripSignUp.create({ userId: 10, tripId: 11, tripRole: "Participant" });
     let ts20 = TripSignUp.create({ userId: 1, tripId: 12, tripRole: "Leader" });
     let ts21 = TripSignUp.create({ userId: 1, tripId: 13, tripRole: "Leader" });
-    let ts22 = TripSignUp.create({ userId: 5, tripId: 13, tripRole: "Participant", status: "Attended", confirmed: 1 });
-    let ts23 = TripSignUp.create({ userId: 6, tripId: 13, tripRole: "Participant", status: "Attended", confirmed: 1 });
+    let ts22 = TripSignUp.create({ userId: 5, tripId: 13, tripRole: "Participant", status: "Attended", confirmed: 1, waiver: { signature: "Ada Lovelace", signedAt: "2026-04-18T14:30:00.000Z" } });
+    //Signed at the meeting point, so dated the trip day itself
+    let ts23 = TripSignUp.create({ userId: 6, tripId: 13, tripRole: "Participant", status: "Attended", confirmed: 1, waiver: { signature: "Grace Hopper", signedAt: "2026-04-20T12:05:00.000Z" } });
     let ts24 = TripSignUp.create({ userId: 7, tripId: 13, tripRole: "Participant", status: "Attended", confirmed: 1, paid: 1 });
     let ts25 = TripSignUp.create({ userId: 8, tripId: 13, tripRole: "Participant", status: "No Show",  confirmed: 1 });
     await Promise.all([ts12, ts13, ts14, ts15, ts16, ts17, ts18, ts19, ts20, ts21, ts22, ts23, ts24, ts25]);

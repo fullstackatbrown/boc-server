@@ -207,6 +207,12 @@ TripSignUp.init(
             type: DataTypes.BOOLEAN,
             defaultValue: false, 
         },
+        //Null until signed, then { signature, signedAt } - signing is confirming (see queries.confirmSignup)
+        waiver: {
+            type: DataTypes.JSON,
+            allowNull: true,
+            defaultValue: null,
+        },
     },
     { // OPTIONS
         sequelize,

@@ -26,7 +26,8 @@ EXPRESS ROUTES:                         METHOD: AUTH REQUIRED:  BODY:           
                                                                                 signup data. If user is signed up with tripRole Leader, executes same
                                                                                 behavior but includes planningChecklist, a list of all leaders' names
                                                                                 and emails, and a list of Selected/Attended/No Show participants'
-                                                                                signups (if trip status is Pre-Trip or later).
+                                                                                signups (if trip status is Pre-Trip or later), along with "waiverKey" -
+                                                                                the key for the trip's waiver page (null if WAIVER_LINK_SECRET is unset).
 /trip/<tripId>/is-signed-up             GET     Any Role        N/A             Sends back a boolean expressing whether or not a user has a signup
                                                                                 instance for the trip with the specified id. Will return true for
                                                                                 leaders leading the trip and even for participants who signed up but
@@ -64,7 +65,7 @@ EXPRESS ROUTES:                         METHOD: AUTH REQUIRED:  BODY:           
                                                                                 EMAIL NOTIFICATIONS below).
 /trip/<tripId>/lead/participants        GET     Trip Leader     N/A             Returns a list of all Participant-role signups on a trip regardless of
                                                                                 signup status. Each entry includes firstName, lastName, email, status,
-                                                                                confirmed, and paid.
+                                                                                confirmed, paid, and waiver (null, or {signature, signedAt}).
 /trip/<tripId>/lead/add-participant     POST    Trip Leader     Add Json        Promotes up to "count" participants off the waitlist to Selected. Confirmed
                                                                                 waitlisters are promoted first, and choice within a tier is random. An
                                                                                 absent body (or absent "count") promotes exactly one, so older frontends
@@ -78,7 +79,8 @@ EXPRESS ROUTES:                         METHOD: AUTH REQUIRED:  BODY:           
                                                                                 status and turns it into Not Selected). Can only be performed if the trip
                                                                                 status is currently Pre-Trip and the specified email matches a selected
                                                                                 participant.
-/trip/<tripId>/lead/add-by-email        POST    Trip Leader     {email}         Adds the user with "email" to the trip as Selected and confirmed, bypassing the
+/trip/<tripId>/lead/add-by-email        POST    Trip Leader     {email}         Adds the user with "email" to the trip as Selected (confirming - signing the
+                                                                                waiver - is left to them), bypassing the
                                                                                 lottery and waitlist (an invited driver, say). Pre-Trip only (403 otherwise). Any
                                                                                 existing signup (Waitlisted, Not Selected) is updated in place. 403 if they are
                                                                                 already Selected or lead this trip; 404 if no account has that email (accounts
@@ -99,9 +101,17 @@ EXPRESS ROUTES:                         METHOD: AUTH REQUIRED:  BODY:           
                                                                                 leaders' public trip history as well.
 /trip/<tripId>/signup                   POST    Any Role        N/A             Creates a new TripSignUp instance for the user on the trip at <tripId>.
                                                                                 May only be performed if the trip has Open status.
-/trip/<tripId>/participate/confirm      POST    Any Role        N/A             Sets confirmed=true on the user's TripSignUp for the trip at tripId.
-                                                                                Indicates willingness/readiness to attend. Assumes any required payment
-                                                                                has been made (although there is no way to enforce this on this server).
+/trip/<tripId>/participate/confirm      POST    Any Role        {signature}     Signs the trip waiver, which is how a participant confirms: stores
+                                                                                waiver = {signature: the typed full name (trimmed, 1-100 chars),
+                                                                                signedAt: ISO timestamp} and sets confirmed=true. Only for Selected or
+                                                                                Waitlisted signups on Pre-Trip or Post-Trip trips (403 otherwise; Post-Trip
+                                                                                because people sign at the meeting point on the day). 403 if already
+                                                                                signed, 422 for a missing/bad signature.
+/trip/<tripId>/waivers?key=<key>        GET     Any Role        N/A             The trip's waiver page data, for the club administrator: {tripName,
+                                                                                plannedDate, plannedEndDate, status, participants: [{firstName, lastName,
+                                                                                email, waiver}]} over Selected and Attended participants. Needs both a
+                                                                                login and the trip's key (see /trip/<tripId>); a wrong key, or a trip
+                                                                                before Pre-Trip, is a 404.
 /trip/<tripId>/participate/cancel       POST    Any Role        N/A             Destroys the user's TripSignUp instance for the trip at tripId.
 /public/leader-stats/:first/:last       GET     None            N/A             Returns { totalTrips: <count> }: the number of trips the specified user
                                                                                 has LED that have actually run, i.e. signups with tripRole Leader on a
