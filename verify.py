@@ -66,12 +66,14 @@ def post(path, body=None):
 # Mail is captured to a file rather than sent while DEVELOPING is set (see mailer.mjs).
 # The email tests at the end of the suite assert against what earlier tests produced.
 SENT_MAIL_FILE = "./sent_mail.jsonl"
+LISTSERV_FILE = "./listserv-signups.jsonl" #Written by /user/listserv-add, mailed and cleared weekly
 
 # Subject lines are copy, and copy lives in email-client/notifications.mjs. These are the
 # only assertions tied to wording, so they are collected here: if the club edits a subject
 # the email tests fail pointing at this block, rather than in five scattered places.
 SUBJ_SELECTED = "SELECTED - "
 SUBJ_PROMOTED = "You have a spot on "
+SUBJ_DRIVER_SELECTED = "SELECTED AS A DRIVER - "
 SUBJ_WAITLISTED = "WAITLISTED - "
 SUBJ_NOT_SELECTED = "Status Update: "
 SUBJ_THANKS = "Thanks for coming on "
@@ -100,9 +102,10 @@ class ServerTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        """Clear captured mail so the email tests only see this run's messages."""
-        if os.path.exists(SENT_MAIL_FILE):
-            os.remove(SENT_MAIL_FILE)
+        """Clear captured mail and listserv signups so the tests only see this run's."""
+        for path in [SENT_MAIL_FILE, LISTSERV_FILE, LISTSERV_FILE + ".sent"]:
+            if os.path.exists(path):
+                os.remove(path)
 
     # =========================================================================
     # / OR <undefined_route>
@@ -198,6 +201,25 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(r.status_code, 422)
 
     # =========================================================================
+    # /user/driver
+    # =========================================================================
+
+    def test_11a_driver_register_and_unregister(self):
+        self.assertEqual(get("/user").json()["driverSeats"], 0)
+        self.assertEqual(post("/user/driver", {"seats": 5}).status_code, 200)
+        self.assertEqual(get("/user").json()["driverSeats"], 5)
+        self.assertEqual(post("/user/driver", {"seats": 0}).status_code, 200)
+        self.assertEqual(get("/user").json()["driverSeats"], 0)
+
+    def test_11b_driver_rejects_bad_seat_counts(self):
+        """A driver's car seats them plus at least one passenger; nothing but whole numbers."""
+        for body in [{"seats": 1}, {"seats": 16}, {"seats": -1}, {"seats": 4.5}, {"seats": "4"}, {}, {"seats": 4, "extra": 1}]:
+            self.assertEqual(post("/user/driver", body).status_code, 422, body)
+        self.assertEqual(get("/user").json()["driverSeats"], 0)
+        with as_user(None):
+            self.assertEqual(post("/user/driver", {"seats": 4}).status_code, 401)
+
+    # =========================================================================
     # /user/listserv-add
     # =========================================================================
 
@@ -206,11 +228,36 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         profile = get("/user/profile").json()
         self.assertTrue(profile["joinedListserv"])
+        with open(LISTSERV_FILE) as f:
+            self.assertEqual([(s["email"], s["direct"]) for s in map(json.loads, f)], [("william_l_stone@brown.edu", True)])
 
     def test_13_listserv_add_noop_if_already_joined(self):
-        """Second call must succeed silently — no error."""
+        """Second call must succeed silently — no error, and no second line."""
         r = post("/user/listserv-add")
         self.assertEqual(r.status_code, 200)
+        with open(LISTSERV_FILE) as f:
+            self.assertEqual(len(f.readlines()), 1)
+
+    def test_13a_weekly_listserv_report_mails_the_club_and_starts_over(self):
+        """A non-Brown address goes in the "ask to join" list; the job mails both lists to the
+        club inbox and empties the file, and an empty week sends nothing."""
+        with as_user("test@du.de"):
+            self.assertEqual(post("/user/listserv-add").status_code, 200)
+        run_job = lambda: subprocess.run(["node", "--input-type=module", "-e",
+            "import { reportListservSignups } from './server_jobs.mjs'; await reportListservSignups(); process.exit(0);"],
+            check=True, capture_output=True)
+        run_job()
+        report = sent_mail("Listserv signups this week")
+        self.assertEqual(len(report), 1)
+        self.assertEqual((report[0]["to"], report[0]["bcc"]), ("outing@brown.edu", []))
+        direct, others = (report[0]["text"].split(h)[1].split("\n\n")[0] for h in
+            ["Brown members, sent to join directly", "Everyone else, sent to ask to join"])
+        self.assertIn("william_l_stone@brown.edu", direct)
+        self.assertNotIn("test@du.de", direct)
+        self.assertIn("test@du.de", others)
+        self.assertFalse(os.path.exists(LISTSERV_FILE))
+        run_job() #Nothing signed up since
+        self.assertEqual(len(sent_mail("Listserv signups this week")), 1)
 
     # =========================================================================
     # /trip/<tripId>
@@ -465,6 +512,14 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(r.status_code, 403)
         r = post("/trip/8/lead/add-by-email", {"email": "william_l_stone@brown.edu"})
         self.assertEqual(r.status_code, 403)
+        self.assertIn("is leading this trip", r.json()["errMessage"])
+        #Even as a driver - a leader is never also a participant
+        with as_user("william_l_stone@brown.edu"):
+            post("/user/driver", {"seats": 4})
+        r = post("/trip/8/lead/add-by-email", {"email": "william_l_stone@brown.edu", "asDriver": True})
+        self.assertEqual(r.status_code, 403)
+        self.assertIn("is leading this trip", r.json()["errMessage"])
+        post("/user/driver", {"seats": 0})
 
     def test_34a4_add_by_email_never_creates_accounts(self):
         """No account is a 404, and asking to create one is just a malformed body."""
@@ -567,6 +622,142 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(get(f"/trip/3/waivers?key={key}").status_code, 404) #Another trip's key
         with as_user(None):
             self.assertEqual(get(f"/trip/8/waivers?key={key}").status_code, 401)
+
+    # =========================================================================
+    # Drivers: signing up as one, and leaders selecting them before the lottery
+    # Trip 14 is Open, wants drivers, maxSize 2, led by User 1; Users 4 and 5 are
+    # signed up normally, and User 3 is a registered driver (5 seats).
+    # =========================================================================
+
+    def _trip14(self, email):
+        return next((p for p in get("/trip/14/lead/participants").json() if p["email"] == email), None)
+
+    def test_38c1_signing_up_as_a_driver_needs_a_driver_and_a_trip_wanting_them(self):
+        with as_user("grace.hopper@brown.edu"): #Not a registered driver
+            self.assertEqual(post("/trip/14/signup", {"asDriver": True}).status_code, 403)
+        with as_user("test@du.de"):
+            self.assertEqual(post("/trip/5/signup", {"asDriver": True}).status_code, 403) #Doesn't want drivers
+            self.assertEqual(post("/trip/14/signup", {"asDriver": "yes"}).status_code, 422)
+            self.assertEqual(post("/trip/14/signup", {"asDriver": True}).status_code, 200)
+        me = self._trip14("test@du.de")
+        self.assertEqual((me["driver"], me["driverSeats"], me["status"]), (True, 5, "Signed Up"))
+        self.assertFalse(self._trip14("ada.lovelace@brown.edu")["driver"])
+
+    def test_38c2_select_drivers_guards(self):
+        with as_user("ada.lovelace@brown.edu"):
+            self.assertEqual(post("/trip/14/lead/select-drivers", {"emails": ["test@du.de"]}).status_code, 401)
+        #Ada signed up normally, so the whole request is refused and nobody is selected
+        r = post("/trip/14/lead/select-drivers", {"emails": ["test@du.de", "ada.lovelace@brown.edu"]})
+        self.assertEqual(r.status_code, 422)
+        self.assertEqual(self._trip14("test@du.de")["status"], "Signed Up")
+        for body in [{}, {"emails": []}, {"emails": "test@du.de"}]:
+            self.assertEqual(post("/trip/14/lead/select-drivers", body).status_code, 422, body)
+
+    def test_38c3_selecting_a_driver_emails_them_and_lets_them_sign_while_open(self):
+        r = post("/trip/14/lead/select-drivers", {"emails": ["Test@du.de"]})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json(), {"selected": ["test@du.de"]})
+        self.assertEqual(self._trip14("test@du.de")["status"], "Selected")
+        mail = sent_mail(SUBJ_DRIVER_SELECTED + "Drivers Wanted Trip")
+        self.assertEqual(len(mail), 1)
+        self.assertEqual(mail[0]["bcc"], ["test@du.de"])
+        self.assertEqual(post("/trip/14/lead/select-drivers", {"emails": ["test@du.de"]}).status_code, 422) #Already selected
+        with as_user("test@du.de"):
+            self.assertEqual(post("/trip/14/participate/confirm", {"signature": "Test Dude"}).status_code, 200)
+
+    def test_38c4_drivers_wanted_cant_be_turned_off_once_a_driver_is_selected(self):
+        self.assertEqual(post("/trip/14/lead/alter", {"driversWanted": False}).status_code, 403)
+        self.assertTrue(get("/trip/14").json()["driversWanted"])
+
+    def test_38c5_the_lottery_keeps_selected_drivers_and_fills_only_the_rest(self):
+        r = post("/trip/14/lead/lottery") #User 3 has been the selected driver since test_38c3
+        self.assertEqual(r.status_code, 200)
+        self.assertNotIn("test@du.de", r.json()["accepted"] + r.json()["waitlisted"]) #Already told, not redrawn
+        self.assertEqual(len(r.json()["accepted"]), 1) #maxSize 2, one spot already taken
+        statuses = sorted(p["status"] for p in get("/trip/14/lead/participants").json())
+        self.assertEqual(statuses, ["Selected", "Selected", "Waitlisted"])
+        self.assertEqual(self._trip14("test@du.de")["status"], "Selected")
+        self.assertEqual(post("/trip/14/lead/select-drivers", {"emails": ["test@du.de"]}).status_code, 403) #No longer Open
+        self.assertEqual(post("/trip/14/lead/alter", {"driversWanted": False}).status_code, 403) #Past Open
+
+    def test_38c6_turning_drivers_off_converts_driver_signups_and_tells_them(self):
+        """On a fresh Open trip: a driver signs up, the leader turns Drivers Wanted off."""
+        r = post("/leader/create-trip", {"leaders": [], "tripName": "Drivers Off Trip", "category": "Hiking",
+            "plannedDate": "2028-02-01", "plannedEndDate": None, "maxSize": 4, "class": "A", "priceOverride": None,
+            "sentenceDesc": "s", "blurb": "b", "image": None, "driversWanted": True})
+        self.assertEqual(r.status_code, 200)
+        trip_id = r.json()["id"]
+        self.assertEqual(post(f"/trip/{trip_id}/lead/open").status_code, 200)
+        with as_user("test@du.de"):
+            self.assertEqual(post(f"/trip/{trip_id}/signup", {"asDriver": True}).status_code, 200)
+        self.assertEqual(post(f"/trip/{trip_id}/lead/alter", {"driversWanted": "no"}).status_code, 422)
+        self.assertEqual(post(f"/trip/{trip_id}/lead/alter", {"driversWanted": False}).status_code, 200)
+        self.assertFalse(get(f"/trip/{trip_id}").json()["driversWanted"])
+        me = next(p for p in get(f"/trip/{trip_id}/lead/participants").json() if p["email"] == "test@du.de")
+        self.assertEqual((me["driver"], me["status"]), (False, "Signed Up"))
+        mail = sent_mail("Your signup for Drivers Off Trip")
+        self.assertEqual([m["bcc"] for m in mail], [["test@du.de"]])
+        #Back on is always allowed before the lottery, and converts nobody back
+        self.assertEqual(post(f"/trip/{trip_id}/lead/alter", {"driversWanted": True}).status_code, 200)
+        self.assertEqual(len(sent_mail("Your signup for Drivers Off Trip")), 1)
+
+    def test_38c7_drivers_who_miss_out_take_the_waitlist_first(self):
+        """One spot, one waitlist place: a pre-selected driver fills the spot, so two regular
+        signups and a driver compete for the waitlist place - and the driver must get it."""
+        r = post("/leader/create-trip", {"leaders": [], "tripName": "Driver Waitlist Trip", "category": "Hiking",
+            "plannedDate": "2028-03-01", "plannedEndDate": None, "maxSize": 1, "waitlistSize": 1, "class": "A",
+            "priceOverride": None, "sentenceDesc": "s", "blurb": "b", "image": None, "driversWanted": True})
+        trip_id = type(self).driver_waitlist_trip = r.json()["id"] #test_38c8 continues on it
+        self.assertEqual(post(f"/trip/{trip_id}/lead/open").status_code, 200)
+        for email, seats in [("grace.hopper@brown.edu", 4), ("ada.lovelace@brown.edu", 6)]:
+            with as_user(email):
+                self.assertEqual(post("/user/driver", {"seats": seats}).status_code, 200)
+        for email, as_driver in [("test@du.de", True), ("grace.hopper@brown.edu", True), ("ada.lovelace@brown.edu", False), ("alan.turing@brown.edu", False)]:
+            with as_user(email):
+                self.assertEqual(post(f"/trip/{trip_id}/signup", {"asDriver": as_driver}).status_code, 200, email)
+        self.assertEqual(post(f"/trip/{trip_id}/lead/select-drivers", {"emails": ["test@du.de"]}).status_code, 200)
+        r = post(f"/trip/{trip_id}/lead/lottery")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["waitlisted"], ["grace.hopper@brown.edu"])
+        self.assertEqual(sorted(r.json()["notAccepted"]), ["ada.lovelace@brown.edu", "alan.turing@brown.edu"])
+        self.assertNotIn("driverReport", r.json()) #Emailed to the leaders, not returned
+        report = sent_mail("Drivers for Driver Waitlist Trip")
+        self.assertEqual(len(report), 1)
+        self.assertEqual((report[0]["to"], report[0]["bcc"]), (["william_l_stone@brown.edu"], []))
+        text = report[0]["text"]
+        before, lottery, waitlist, others = (text.split(h)[1].split("\n\n")[0] for h in
+            ["Selected as drivers before the lottery", "Selected in the lottery", "On the waitlist",
+             "Registered drivers who signed up without the driver button"])
+        self.assertIn("test@du.de - 5 seats", before)
+        self.assertIn("None", lottery)
+        self.assertIn("grace.hopper@brown.edu - 4 seats", waitlist)
+        self.assertIn("ada.lovelace@brown.edu - 6 seats (not selected)", others)
+        self.assertNotIn("alan.turing", others) #Signed up normally, but not a registered driver
+        #Only the driver selected beforehand is still a driver; the email is the record of the rest
+        drivers = {p["email"]: p["driver"] for p in get(f"/trip/{trip_id}/lead/participants").json()}
+        self.assertEqual(drivers, {"test@du.de": True, "grace.hopper@brown.edu": False,
+                                   "ada.lovelace@brown.edu": False, "alan.turing@brown.edu": False})
+
+    def test_38c8_add_by_email_as_a_driver(self):
+        trip_id = type(self).driver_waitlist_trip #Pre-Trip after test_38c7's lottery
+        url = f"/trip/{trip_id}/lead/add-by-email"
+        self.assertEqual(post(url, {"email": "alan.turing@brown.edu", "asDriver": True}).status_code, 403) #Not registered
+        self.assertEqual(post(url, {"email": "alan.turing@brown.edu", "asDriver": "yes"}).status_code, 422)
+        signup = lambda email: next(p for p in get(f"/trip/{trip_id}/lead/participants").json() if p["email"] == email)
+        #Grace waited as a regular participant (the lottery turned her driver signup regular)
+        self.assertEqual(post(url, {"email": "grace.hopper@brown.edu"}).status_code, 200)
+        self.assertEqual((signup("grace.hopper@brown.edu")["status"], signup("grace.hopper@brown.edu")["driver"]), ("Selected", False))
+        #Already on the trip: adding again is refused, unless it's to make her a driver
+        self.assertEqual(post(url, {"email": "grace.hopper@brown.edu"}).status_code, 403)
+        self.assertEqual(post(url, {"email": "grace.hopper@brown.edu", "asDriver": True}).status_code, 200)
+        self.assertTrue(signup("grace.hopper@brown.edu")["driver"])
+        self.assertEqual(post(url, {"email": "grace.hopper@brown.edu", "asDriver": True}).status_code, 403) #Already driving
+        #Ada is registered and wasn't selected; the switch adds her as a driver
+        self.assertEqual(post(url, {"email": "ada.lovelace@brown.edu", "asDriver": True}).status_code, 200)
+        self.assertEqual((signup("ada.lovelace@brown.edu")["status"], signup("ada.lovelace@brown.edu")["driver"]), ("Selected", True))
+        for email in ["grace.hopper@brown.edu", "ada.lovelace@brown.edu"]: #Leave later tests a clean slate
+            with as_user(email):
+                post("/user/driver", {"seats": 0})
 
     def test_39_participate_pay_route_removed(self):
         """Payment is recorded from Marketplace receipts (payments/), never self-reported."""
@@ -890,6 +1081,28 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertIn("alan_wang2@brown.edu", [l["email"] for l in get("/trip/8").json()["leaders"]])
         self.assertNotIn("alan_wang2@brown.edu", [p["email"] for p in get("/trip/8/lead/participants").json()])
+
+    def test_82b_a_driver_made_leader_sheds_their_participant_fields(self):
+        """The reverse of adding a leader: a participant (here a driver who signed the waiver)
+        made a co-leader becomes a plain leader signup, off the participant lists."""
+        r = post("/leader/create-trip", {"leaders": [], "tripName": "Driver Turned Leader Trip", "category": "Hiking",
+            "plannedDate": "2028-04-01", "plannedEndDate": None, "maxSize": 4, "class": "A", "priceOverride": None,
+            "sentenceDesc": "s", "blurb": "b", "image": None, "driversWanted": True})
+        trip_id = r.json()["id"]
+        self.assertEqual(post(f"/trip/{trip_id}/lead/open").status_code, 200)
+        with as_user("alan_wang2@brown.edu"): #An Admin, so eligible to lead
+            post("/user/driver", {"seats": 5})
+            self.assertEqual(post(f"/trip/{trip_id}/signup", {"asDriver": True}).status_code, 200)
+        self.assertEqual(post(f"/trip/{trip_id}/lead/select-drivers", {"emails": ["alan_wang2@brown.edu"]}).status_code, 200)
+        with as_user("alan_wang2@brown.edu"):
+            self.assertEqual(post(f"/trip/{trip_id}/participate/confirm", {"signature": "Alan Wang"}).status_code, 200)
+        self.assertEqual(post(f"/trip/{trip_id}/lead/alter", {"newLeader": "alan_wang2@brown.edu"}).status_code, 200)
+        self.assertIn("alan_wang2@brown.edu", [l["email"] for l in get(f"/trip/{trip_id}").json()["leaders"]])
+        self.assertEqual(get(f"/trip/{trip_id}/lead/participants").json(), [])
+        with as_user("alan_wang2@brown.edu"):
+            me = get(f"/trip/{trip_id}").json()["userData"]
+            self.assertEqual((me["tripRole"], me["status"], me["driver"], me["waiver"]), ("Leader", None, False, None))
+            post("/user/driver", {"seats": 0})
 
     def test_83_cancel_as_non_leader_returns_401(self):
         """Deliberately a failure case, so trip 8 survives for later tests."""

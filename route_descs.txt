@@ -10,15 +10,21 @@ EXPRESS ROUTES:                         METHOD: AUTH REQUIRED:  BODY:           
                                                                                 Sep-Dec). Returns an empty array during summer months (Jun-Aug).
 /leaders                                GET     None            N/A             Sends back a list of all the names and emails of users who are
                                                                                 leaders/admin
-/user/                                  GET     Any Role        N/A             Sends back basic user data (firstName, lastName, email, phone, role,
-                                                                                hasWaiver, tripsLead, tripsParticipated, joinedListserv) for the
+/user/                                  GET     Any Role        N/A             Sends back basic user data (firstName, lastName, email, phone, driverSeats,
+                                                                                role, hasWaiver, tripsLead, tripsParticipated, joinedListserv) for the
                                                                                 authenticated user. Does not include TripSignUps.
 /user/profile                           GET     Any Role        N/A             Sends back all user data (except lotteryWeight) for user
                                                                                 and all signup data for all associated trip signups
 /user/add-phone                         POST    Any Role        Phone Json      Stores phone number for user, overriding any previous entry and deleting
                                                                                 all non-numeric characters before inserting
-/user/listserv-add                      POST    Any Role        N/A             Appends user's email to listserv-additions.txt and sets joinedListserv=true.
-                                                                                No-op if user has already joined the listserv.
+/user/driver                            POST    Any Role        {seats}         Registers the user as a SafeDrive-certified driver whose car has "seats"
+                                                                                seats (driver's included, 2-15), or unregisters them with 0. Stored as
+                                                                                driverSeats; 422 for anything else. Certification is self-declared.
+/user/listserv-add                      POST    Any Role        N/A             Records the signup in listserv-signups.jsonl ({email, direct: a Brown
+                                                                                address, at}) and sets joinedListserv=true; the frontend sends them on to
+                                                                                the Google Group to join (Brown) or ask to join (anyone else). No-op if
+                                                                                already joined. A weekly job mails the file to outing@brown.edu, then
+                                                                                clears it.
 /trip/<tripId>                          GET     None*           N/A             If user not logged in or not signed up for trip: sends back all trip
                                                                                 data for tripId (except planningChecklist) as long as the trip status
                                                                                 is not Staging (returns 401 if Staging). If user is signed up with
@@ -48,7 +54,10 @@ EXPRESS ROUTES:                         METHOD: AUTH REQUIRED:  BODY:           
 /trip/<tripId>/lead/alter               POST    Trip Leader     Alter Json      Modifies the data associated with the trip at <tripId> accordingly, at any
                                                                                 trip status (price included - repricing doesn't touch `paid`). "newLeader"
                                                                                 (an email with the Leader or Admin role) adds a co-leader, converting their
-                                                                                participant signup if they have one.
+                                                                                participant signup if they have one. "driversWanted" can only change in
+                                                                                Staging or Open (403 later); turning it off converts every driver signup
+                                                                                to a normal one and emails those drivers, and is refused (403) once any
+                                                                                driver has been selected.
 /trip/<tripId>/lead/open                POST    Trip Leader     N/A             Sets trip status to Open, assuming its current status is Staging. May not
                                                                                 be performed if blurb or sentenceDesc is still null (not completed).
 /trip/<tripId>/lead/lottery             POST    Trip Leader     N/A             Selects up to the max_size of the trip at <tripId> participants who have
@@ -56,6 +65,13 @@ EXPRESS ROUTES:                         METHOD: AUTH REQUIRED:  BODY:           
                                                                                 accordingly, updating lottery weights as well. Sets status to Pre-Trip
                                                                                 for the trip. Sends back a list of emails of accepted participants, one
                                                                                 of waitlisted participants, and a list of emails of rejected participants.
+                                                                                Drivers already Selected while the trip was Open (/lead/select-drivers)
+                                                                                keep their spots, count toward max_size, and aren't in the draw or its
+                                                                                email lists.
+                                                                                Among those not selected, driver signups take waitlist spots first (in
+                                                                                lottery order), so a capped waitlist still keeps drivers as replacements.
+                                                                                Every driver signup not selected before the lottery then becomes a regular
+                                                                                signup (driver=false), wherever it landed; the leaders' email records them.
                                                                                 Non-selected participants fill the waitlist up to the trip's waitlistSize
                                                                                 and the rest are rejected; a null waitlistSize means every non-selected
                                                                                 participant is waitlisted. Selected participants'
@@ -65,7 +81,8 @@ EXPRESS ROUTES:                         METHOD: AUTH REQUIRED:  BODY:           
                                                                                 EMAIL NOTIFICATIONS below).
 /trip/<tripId>/lead/participants        GET     Trip Leader     N/A             Returns a list of all Participant-role signups on a trip regardless of
                                                                                 signup status. Each entry includes firstName, lastName, email, status,
-                                                                                confirmed, paid, and waiver (null, or {signature, signedAt}).
+                                                                                confirmed, paid, waiver (null, or {signature, signedAt}), driver (signed
+                                                                                up as one), and driverSeats (the user's).
 /trip/<tripId>/lead/add-participant     POST    Trip Leader     Add Json        Promotes up to "count" participants off the waitlist to Selected. Confirmed
                                                                                 waitlisters are promoted first, and choice within a tier is random. An
                                                                                 absent body (or absent "count") promotes exactly one, so older frontends
@@ -79,12 +96,19 @@ EXPRESS ROUTES:                         METHOD: AUTH REQUIRED:  BODY:           
                                                                                 status and turns it into Not Selected). Can only be performed if the trip
                                                                                 status is currently Pre-Trip and the specified email matches a selected
                                                                                 participant.
-/trip/<tripId>/lead/add-by-email        POST    Trip Leader     {email}         Adds the user with "email" to the trip as Selected (confirming - signing the
-                                                                                waiver - is left to them), bypassing the
-                                                                                lottery and waitlist (an invited driver, say). Pre-Trip only (403 otherwise). Any
-                                                                                existing signup (Waitlisted, Not Selected) is updated in place. 403 if they are
-                                                                                already Selected or lead this trip; 404 if no account has that email (accounts
-                                                                                are only made by signing in). Max size is not enforced, nobody is emailed.
+/trip/<tripId>/lead/select-drivers      POST    Trip Leader     {emails}        While the trip is Open, moves the listed driver signups (driver=true,
+                                                                                Signed Up) to Selected ahead of the lottery and resets their elevated
+                                                                                lottery weights; 422 if any email isn't such a signup (nothing changes).
+                                                                                Returns {selected: emails}, and emails them "selected as a driver".
+/trip/<tripId>/lead/add-by-email        POST    Trip Leader     {email,         Adds the user with "email" to the trip as Selected (confirming - signing the
+                                                                asDriver?}      waiver - is left to them), bypassing the lottery and waitlist (an invited
+                                                                                driver, say). Pre-Trip only (403 otherwise). Any existing signup (Waitlisted,
+                                                                                Not Selected) is updated in place. "asDriver": true makes them a driver on the
+                                                                                trip (403 unless they are a registered driver), and also works on someone
+                                                                                already Selected as a regular participant; omitted or false never demotes an
+                                                                                existing driver signup. 403 if they lead this trip or are already Selected
+                                                                                (and not being made a driver); 404 if no account has that email (accounts are
+                                                                                only made by signing in). Max size is not enforced, nobody is emailed.
                                                                                 Returns {added: email}.
 /trip/<tripId>/lead/attendance          POST    Trip Leader     Attendance Json Updates status of attendant participants and noshows, updating lottery
                                                                                 weights accordingly. Deletes signup instances of excused absents.
@@ -99,14 +123,17 @@ EXPRESS ROUTES:                         METHOD: AUTH REQUIRED:  BODY:           
                                                                                 them a spot they had committed to. Emails the affected participants (see
                                                                                 EMAIL NOTIFICATIONS below). Note that this removes the trip from the
                                                                                 leaders' public trip history as well.
-/trip/<tripId>/signup                   POST    Any Role        N/A             Creates a new TripSignUp instance for the user on the trip at <tripId>.
-                                                                                May only be performed if the trip has Open status.
+/trip/<tripId>/signup                   POST    Any Role        {asDriver?}     Creates a new TripSignUp instance for the user on the trip at <tripId>.
+                                                                                May only be performed if the trip has Open status. asDriver: true signs
+                                                                                the user up as a driver (signup.driver) - 403 unless the trip has
+                                                                                driversWanted and the user is a registered driver (driverSeats > 0).
 /trip/<tripId>/participate/confirm      POST    Any Role        {signature}     Signs the trip waiver, which is how a participant confirms: stores
                                                                                 waiver = {signature: the typed full name (trimmed, 1-100 chars),
                                                                                 signedAt: ISO timestamp} and sets confirmed=true. Only for Selected or
                                                                                 Waitlisted signups on Pre-Trip or Post-Trip trips (403 otherwise; Post-Trip
-                                                                                because people sign at the meeting point on the day). 403 if already
-                                                                                signed, 422 for a missing/bad signature.
+                                                                                because people sign at the meeting point on the day), plus drivers
+                                                                                selected while the trip is still Open. 403 if already signed, 422 for a
+                                                                                missing/bad signature.
 /trip/<tripId>/waivers?key=<key>        GET     Any Role        N/A             The trip's waiver page data, for the club administrator: {tripName,
                                                                                 plannedDate, plannedEndDate, status, participants: [{firstName, lastName,
                                                                                 email, waiver}]} over Selected and Attended participants. Needs both a
@@ -210,6 +237,15 @@ and logged; for the three routes, the leaders then get a "NOT SENT:" notice inst
                                      Not Selected -> "Lottery results" (only sent when the
                                      trip's waitlistSize is set; a null waitlistSize
                                      waitlists everyone and leaves this group empty)
+                                     Leaders, if the trip wants drivers or has driver
+                                     signups -> "Drivers for <trip>": the drivers selected
+                                     before and in the lottery, waitlisted (and any not
+                                     selected), plus registered drivers who signed up for the
+                                     trip without the driver button, with emails and seats.
+                                     To, not BCC.
+/trip/<tripId>/lead/select-drivers   Everyone in "selected" -> "Selected as a driver"
+/trip/<tripId>/lead/alter            driversWanted turned off -> every converted driver
+                                     signup -> "Your signup for <trip>"
 /trip/<tripId>/lead/add-participant  Everyone in "added" -> "A spot opened up"
 /trip/<tripId>/lead/attendance       Attended (including additionalParticipants) ->
                                      "Thanks for coming"

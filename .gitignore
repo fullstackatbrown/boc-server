@@ -49,4 +49,6 @@ next-env.d.ts
 test_json.json
 requirement.txt
 listserv-additions.txt
+listserv-signups.jsonl
+listserv-signups.jsonl.sent
 sent_mail.jsonl

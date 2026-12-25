@@ -47,6 +47,7 @@ const { User, Trip, TripSignUp, TripClass } = models;
         lastName: 'Dude',
         email: 'test@du.de',
         role: 'Participant',
+        driverSeats: 5, //A registered driver
     });
     let user4 = User.upsert({
         id: 4,
@@ -271,8 +272,21 @@ const { User, Trip, TripSignUp, TripClass } = models;
         class: 'C',
         sentenceDesc: 'Attended, and two of three attendees have not paid',
     })
+    //Open and wanting drivers; User 3 (a registered driver) signs up as one in verify.py
+    let trip14 = Trip.upsert({
+        id: 14,
+        tripName: 'Drivers Wanted Trip',
+        plannedDate: "2028-01-15",
+        category: 'Hiking',
+        status: 'Open',
+        maxSize: 2,
+        class: 'A',
+        driversWanted: true,
+        sentenceDesc: 'Needs student drivers',
+        blurb: 'A trip that wants drivers, so registered drivers can sign up as one.',
+    })
     await Promise.all([user, user2, user3, user4, user5, user6, user7, user8, user9, user10, user11, user12,
-        trip, trip2, trip3, trip4, trip5, trip6, trip7, trip8, trip9, trip10, trip11, trip12, trip13]);
+        trip, trip2, trip3, trip4, trip5, trip6, trip7, trip8, trip9, trip10, trip11, trip12, trip13, trip14]);
 
     let ts1 = TripSignUp.create({
         userId: 1,
@@ -323,6 +337,10 @@ const { User, Trip, TripSignUp, TripClass } = models;
     let ts18 = TripSignUp.create({ userId: 9, tripId: 11, tripRole: "Participant" });
     let ts19 = TripSignUp.create({ userId: 10, tripId: 11, tripRole: "Participant" });
     let ts20 = TripSignUp.create({ userId: 1, tripId: 12, tripRole: "Leader" });
+    let ts20a = TripSignUp.create({ userId: 1, tripId: 14, tripRole: "Leader" });
+    let ts20b = TripSignUp.create({ userId: 4, tripId: 14, tripRole: "Participant" });
+    let ts20c = TripSignUp.create({ userId: 5, tripId: 14, tripRole: "Participant" });
+    await Promise.all([ts20a, ts20b, ts20c]);
     let ts21 = TripSignUp.create({ userId: 1, tripId: 13, tripRole: "Leader" });
     let ts22 = TripSignUp.create({ userId: 5, tripId: 13, tripRole: "Participant", status: "Attended", confirmed: 1, waiver: { signature: "Ada Lovelace", signedAt: "2026-04-18T14:30:00.000Z" } });
     //Signed at the meeting point, so dated the trip day itself

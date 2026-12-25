@@ -4,9 +4,9 @@ import path from "path";
 import { fileURLToPath } from "url";
 import moment from "moment";
 import logger, { LOG_ARCHIVE_DIR } from "./logger.mjs";
-import { notifyPaymentReminder, notifyUnpaidHandoff, notifyAutoDeletion } from "./email-client/notifications.mjs";
+import { notifyPaymentReminder, notifyUnpaidHandoff, notifyAutoDeletion, notifyListservSignups } from "./email-client/notifications.mjs";
 import queries from "./queries.mjs";
-const { runTrip, getUnpaidAttendance, getLeaderEmails } = queries; //This also threads the model-database-sync through queries for safe db interaction
+const { runTrip, getUnpaidAttendance, getLeaderEmails, LISTSERV_FILE } = queries; //This also threads the model-database-sync through queries for safe db interaction
 import models from "./models.mjs";
 import { Op } from "sequelize";
 import sequelize from "./sequelize.mjs"; //The connection itself - destroyTrip opens a transaction on it
@@ -199,6 +199,23 @@ export async function remindPayments(today = new Date()) {
     if (trips.length > 0) logger.log(`[SERVER DAEMON] Sent payment reminders for ${trips.length} trip(s)`);
 }
 
+//Weekly, the club inbox gets the listserv signups since the last report, and the file starts
+//over. Renamed aside before reading, so a signup arriving mid-report lands in a fresh file;
+//the week's copy stays as <file>.sent until next time, in case a send ever went astray.
+export async function reportListservSignups() {
+    const sent = `${LISTSERV_FILE}.sent`;
+    try {
+        await fs.rename(LISTSERV_FILE, sent);
+    } catch (error) {
+        if (error.code === "ENOENT") return; //Nobody signed up this week
+        throw error;
+    }
+    const signups = (await fs.readFile(sent, "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line));
+    if (signups.length === 0) return;
+    await notifyListservSignups(signups);
+    logger.log(`[SERVER DAEMON] Reported ${signups.length} listserv signup(s) to the club inbox`);
+}
+
 function jobify(cronString, job) {
     return {
         cronString: cronString,
@@ -214,4 +231,5 @@ export default [
     jobify("0 3 * * 0", pruneTemporaryBackups), //Weekly, Sundays 3am UTC: delete temporary backups past their retention
     jobify("0 4 * * *", tickPaymentWatcher), //Safety net for the push-based receipt watcher: reconnect if Gmail dropped us, catch anything missed
     jobify("0 14 * * *", remindPayments), //Payment reminders at 10am Providence, when people read mail - not at 1am with the trip jobs
+    jobify("0 14 * * 1", reportListservSignups), //Mondays 9am Providence (10am in summer): the week's listserv signups to the club inbox
 ]

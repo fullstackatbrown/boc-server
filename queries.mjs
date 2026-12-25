@@ -163,16 +163,35 @@ function createUser(firstName, lastName, email) {
   });
 }
 
+//Registers the user as a driver with a car of `seats` seats (the driver's included), or
+//unregisters them with 0. The SafeDrive certification is the user's own declaration, made
+//in the frontend; a one-seat car carries no one, so a driver has at least 2.
+const driverFields = ["seats"];
+const MAX_DRIVER_SEATS = 15;
+async function setDriverSeats(user, driverJson) {
+  if (!hasFields(driverJson, driverFields) || !validFields(driverJson, driverFields))
+    throw new InvalidDataError("Request body must have just the field 'seats'");
+  const { seats } = driverJson;
+  if (!Number.isInteger(seats) || !(seats === 0 || (seats >= 2 && seats <= MAX_DRIVER_SEATS)))
+    throw new InvalidDataError(`'seats' must be 0 (not a driver) or a whole number from 2 to ${MAX_DRIVER_SEATS}`);
+  user.driverSeats = seats;
+  return user.save();
+}
+
 async function addPhone(user, phoneNum) {
   phoneNum = String(phoneNum).replace(/[^0-9]/g, ""); //Removes all non-numeric characters (whitespace, parens, dashes, etc.)
   user.phone = phoneNum;
   return user.save();
 }
 
-const LISTSERV_FILE = "./listserv-additions.txt"
+//Listserv signups since the last weekly report, one JSON line each: { email, direct, at }.
+//`direct` marks a Brown address, which the Google Group lets join straight away; anyone else
+//can only ask to join. server_jobs.reportListservSignups mails the week's file and clears it.
+const LISTSERV_FILE = "./listserv-signups.jsonl";
 async function listervAdd(user) {
   if (!user.joinedListserv) {
-    fs.appendFile(LISTSERV_FILE, user.email + "\n");
+    const direct = user.email.toLowerCase().endsWith("@brown.edu");
+    await fs.appendFile(LISTSERV_FILE, JSON.stringify({ email: user.email, direct, at: new Date().toISOString() }) + "\n");
     user.joinedListserv = true;
     return user.save();
   }
@@ -243,7 +262,7 @@ async function createTrip(leader, tripJson) {
 
 async function getTripParticipants(trip) {
   let participants = await trip.getUsers({
-    attributes: ["firstName", "lastName", "email"],
+    attributes: ["firstName", "lastName", "email", "driverSeats"],
     through: {
       where: { tripRole: "Participant" },
       // attributes: ["status", "confirmed", "paid"] - Doesn't seem to work, weirdly
@@ -257,6 +276,7 @@ async function getTripParticipants(trip) {
       confirmed: signup.confirmed,
       paid: signup.paid,
       waiver: signup.waiver,
+      driver: signup.driver,
     });
     delete participant["TripSignUp"];
     return participant;
@@ -310,15 +330,29 @@ async function taskUpdate(trip, taskJson) {
   return trip.save();
 }
 
-//waitlistSize is absent from tripCreationFields (it is optional, and hasFields demands
-//every entry), but it is still alterable
-let tripUpdateFields = [...tripCreationFields.slice(1), "waitlistSize", "newLeader"];
+//waitlistSize and driversWanted are absent from tripCreationFields (they are optional, and
+//hasFields demands every entry), but they are still alterable
+let tripUpdateFields = [...tripCreationFields.slice(1), "waitlistSize", "driversWanted", "newLeader"];
 async function tripUpdate(trip, alterJson) {
   //Sanitize
   //Editable at any stage, price included: leaders hit too many edge cases for a lock to help.
   //Repricing leaves `paid` alone, and receipts arriving afterwards match the new price.
   if (!validFields(alterJson, tripUpdateFields))
     throw new InvalidDataError("Some provided fields invalid");
+  //Turning drivers off converts any driver signups to normal ones, so it's for before the
+  //lottery and only while no driver has been locked in; the route emails the converted
+  let converted = [];
+  if ("driversWanted" in alterJson) {
+    if (typeof alterJson.driversWanted !== "boolean") throw new InvalidDataError("'driversWanted' must be true or false");
+    if (!["Staging", "Open"].includes(trip.status)) throw new IllegalOperationError("Drivers Wanted can't be changed once the trip is past Open");
+    if (!alterJson.driversWanted && trip.driversWanted) {
+      const drivers = await trip.getTripSignUps({ where: { tripRole: "Participant", driver: true }, include: User });
+      if (drivers.some((d) => d.status === "Selected"))
+        throw new IllegalOperationError("Drivers Wanted can't be turned off once a driver has been selected");
+      for (const d of drivers) await d.update({ driver: false });
+      converted = drivers.map((d) => d.User.email);
+    }
+  }
   //Update trip
   if (alterJson.newLeader) {
     try { await addLeader(trip, alterJson.newLeader); }
@@ -326,7 +360,8 @@ async function tripUpdate(trip, alterJson) {
     delete alterJson.newLeader; //Make sure newLeader doesn't foul up Object.assign
   }
   Object.assign(trip, alterJson);
-  return trip.save();
+  await trip.save();
+  return { converted };
 }
 
 async function addLeader(trip, leaderEmail) { //This is an unexposed function - used by tripUpdate
@@ -352,7 +387,11 @@ async function addLeader(trip, leaderEmail) { //This is an unexposed function - 
       status: null, 
       needPaperwork: null,
       confirmed: null, 
-      paid: null
+      paid: null,
+      //Set here as well as in the model's leader hook: on an update, values a hook changes
+      //aren't among the fields the save writes
+      driver: false,
+      waiver: null,
     });
     return signup.save();
   } else { //There's no pre-existing signup, so let's make a new one
@@ -383,7 +422,11 @@ async function runLottery(trip) {
     where: { tripRole: "Participant" },
     include: User,
   });
-  trip.TripSignUps = signups;
+  //Drivers leaders selected while the trip was Open keep their spots (and were already told),
+  //so the draw is over everyone else, for whatever room is left
+  const preSelectedSignups = signups.filter((signup) => signup.status === "Selected");
+  const preSelected = preSelectedSignups.length;
+  trip.TripSignUps = signups.filter((signup) => signup.status !== "Selected");
   if (trip.status !== "Open")
     throw new IllegalOperationError(
       "Cannot run lottry unless trip status is currently Open",
@@ -394,8 +437,12 @@ async function runLottery(trip) {
     return [lotteryNum, idx];
   });
   lotteryPairs.sort((pair1, pair2) => pair2[0] - pair1[0]);
-  let greatest_constraint = Math.min(trip.maxSize, lotteryPairs.length);
+  let greatest_constraint = Math.max(0, Math.min(trip.maxSize - preSelected, lotteryPairs.length));
   let winnaWinnas = lotteryPairs.splice(0, greatest_constraint); //Leftovers are losers
+  //Drivers who missed out take waitlist spots first, so a capped waitlist still holds them as
+  //replacements; lottery order is kept within each group
+  const drives = (pair) => trip.TripSignUps[pair[1]].driver;
+  lotteryPairs = [...lotteryPairs.filter(drives), ...lotteryPairs.filter((pair) => !drives(pair))];
   //A null waitlistSize means unlimited - everyone not selected waits
   let waitlisters = lotteryPairs.splice(0, trip.waitlistSize ?? lotteryPairs.length);
   let wompWomps = lotteryPairs.splice(0, lotteryPairs.length); //For readability
@@ -433,6 +480,12 @@ async function runLottery(trip) {
       return [user, signup];
     })
     .flat();
+  //The report is drawn up once every status is set and before the next line, which turns every
+  //driver signup not selected beforehand into a regular one: whoever comes onto the trip from
+  //here, by lottery or waitlist, comes as a participant, and leaders make drivers deliberately
+  //(Add by Email with the switch)
+  const report = driverReport(preSelectedSignups, [winnaWinnas, waitlisters, wompWomps].map((pairs) => pairs.map((p) => trip.TripSignUps[p[1]])));
+  for (const signup of trip.TripSignUps) signup.driver = false;
   trip.status = "Pre-Trip";
   alterPc(trip, "Lottery", "complete", true);
   await sequelize.transaction(async (transaction) => {
@@ -446,7 +499,22 @@ async function runLottery(trip) {
     accepted: winnaEmails,
     waitlisted: waitEmails, 
     notAccepted: wompEmails,
+    driverReport: report,
   };
+}
+
+//For the leaders' post-lottery email, and the only record of who signed up to drive once the
+//lottery turns those signups regular: where every driver signup ended up, plus registered
+//drivers who signed up for the trip without the driver button - people who might be
+//persuaded if the trip is short. Each entry is { firstName, lastName, email, driverSeats },
+//and `others` also carry their `status`. Takes the signups with their new statuses set.
+function driverReport(preSelected, [selected, waitlisted, notSelected]) {
+  const card = ({ User: u }) => ({ firstName: u.firstName, lastName: u.lastName, email: u.email, driverSeats: u.driverSeats });
+  const drivers = (list) => list.filter((s) => s.driver).map(card);
+  const others = [...selected, ...waitlisted, ...notSelected]
+    .filter((s) => !s.driver && s.User.driverSeats > 0)
+    .map((s) => ({ ...card(s), status: s.status }));
+  return { preSelected: drivers(preSelected), selected: drivers(selected), waitlisted: drivers(waitlisted), notSelected: drivers(notSelected), others };
 }
 
 const addJsonFields = ["count"];
@@ -472,15 +540,53 @@ async function addParticipant(trip, addJson = {}) {
   return { success : promoted.length, added: promoted.map((ps) => ps.User.email) };
 }
 
+//Locks drivers in before the lottery: their driver signups go from Signed Up to Selected while
+//the trip is Open, and the lottery then fills only the room left (see runLottery). Selection
+//counts as winning, so elevated lottery weights reset as the lottery would reset them.
+const selectDriversFields = ["emails"];
+async function selectDrivers(trip, selectJson) {
+  if (!validFields(selectJson, selectDriversFields) || !Array.isArray(selectJson.emails) || selectJson.emails.length === 0
+    || !selectJson.emails.every((e) => typeof e === "string"))
+    throw new InvalidDataError("Request body must have just the field 'emails', a non-empty list of emails");
+  const emails = [...new Set(selectJson.emails.map((e) => e.trim().toLowerCase()))];
+  return sequelize.transaction(async (transaction) => {
+    //Locked like the lottery, so selecting can't interleave with a lottery run
+    const current = await Trip.findByPk(trip.id, { transaction, lock: transaction.LOCK.UPDATE });
+    if (current.status !== "Open") throw new IllegalOperationError("Drivers can only be selected while the trip is Open");
+    const signups = await TripSignUp.findAll({
+      where: { tripId: trip.id, tripRole: "Participant", driver: true, status: "Signed Up" },
+      include: { model: User, where: { email: emails } },
+      transaction,
+    });
+    if (signups.length !== emails.length) {
+      const found = signups.map((s) => s.User.email.toLowerCase());
+      throw new InvalidDataError(`Not drivers awaiting selection on this trip: ${emails.filter((e) => !found.includes(e)).join(", ")}`);
+    }
+    for (const signup of signups) {
+      signup.status = "Selected";
+      await signup.save({ transaction });
+      if (signup.User.lotteryWeight > 1) {
+        signup.User.lotteryWeight = 1;
+        await signup.User.save({ transaction });
+      }
+    }
+    return { selected: signups.map((s) => s.User.email) };
+  });
+}
+
 //A leader adding someone by email - usually an invited driver - bypassing the lottery and
 //waitlist order. Their signup, whatever its status, becomes Selected; confirming is left to
 //them, since that is how they sign the waiver (a waitlister who already signed stays
 //confirmed). Max size is not enforced, since invitees are often extras. They need an account
 //already: one is made by signing in to the site.
-const addByEmailFields = ["email"];
+//`asDriver: true` makes them a driver on the trip (they must be a registered driver) - which
+//also works on someone already Selected as a regular participant; leaving it off never
+//demotes an existing driver signup.
+const addByEmailFields = ["email", "asDriver"];
 async function addByEmail(trip, addJson) {
-  if (!validFields(addJson, addByEmailFields) || typeof addJson.email !== "string")
-    throw new InvalidDataError("Request body must have just the field 'email'");
+  if (!validFields(addJson, addByEmailFields) || typeof addJson.email !== "string"
+    || (addJson.asDriver !== undefined && typeof addJson.asDriver !== "boolean"))
+    throw new InvalidDataError("Request body must have the field 'email' (and optionally the boolean 'asDriver')");
   const email = addJson.email.trim().toLowerCase();
   return sequelize.transaction(async (transaction) => {
     //Locked like attendance, so a double submit waits and then finds them already Selected
@@ -488,10 +594,14 @@ async function addByEmail(trip, addJson) {
     if (current.status != "Pre-Trip") throw new IllegalOperationError("May only add participants by email while the trip is in Pre-Trip phase");
     const user = await User.findOne({ where: { email }, transaction });
     if (!user) throw new NonexistenceError(`No account exists for ${email} - they need to sign in to the site once to make one`);
+    if (addJson.asDriver && !(user.driverSeats > 0))
+      throw new IllegalOperationError(`${email} isn't registered as a driver - they can register on their profile page`);
     const signup = await TripSignUp.findOne({ where: { tripId: trip.id, userId: user.id }, transaction });
     if (signup?.tripRole == "Leader") throw new IllegalOperationError(`${email} is leading this trip`);
-    if (signup?.status == "Selected") throw new IllegalOperationError(`${email} is already on this trip`);
-    const selected = { status: "Selected" };
+    //Already on the trip: the only change left is making a regular participant a driver
+    if (signup?.status == "Selected" && (!addJson.asDriver || signup.driver))
+      throw new IllegalOperationError(`${email} is already on this trip${signup.driver ? " as a driver" : ""}`);
+    const selected = { status: "Selected", ...(addJson.asDriver && { driver: true }) };
     if (signup) await signup.update(selected, { transaction }); //Waitlisted or Not Selected: (tripId, userId) is the key, so update in place
     else await TripSignUp.create({ tripId: trip.id, userId: user.id, tripRole: "Participant", ...selected }, { transaction });
     return { added: email };
@@ -699,10 +809,17 @@ async function doAttendance(trip, attendanceJson) {
   return { attended: [...byState("Attended"), ...walkOns], noShow: byState("No Show") };
 }
 
-async function tripSignup(userId, tripId) {
+//`asDriver` signs a registered driver (driverSeats > 0) up as one, on a trip that wants drivers
+async function tripSignup(userId, tripId, signupJson = {}) {
+  if (!validFields(signupJson, ["asDriver"]) || (signupJson.asDriver !== undefined && typeof signupJson.asDriver !== "boolean"))
+    throw new InvalidDataError("Request body may only have the boolean field 'asDriver'");
   const trip = await Trip.findByPk(tripId);
   if (!trip) throw new NonexistenceError("Trip at specified tripId doesn't exist");
   if (trip.status !== "Open") throw new IllegalOperationError("Can only sign up for trips that are currently Open");
+  const driver = signupJson.asDriver === true;
+  if (driver && !trip.driversWanted) throw new IllegalOperationError("This trip isn't looking for drivers");
+  if (driver && !((await User.findByPk(userId)).driverSeats > 0))
+    throw new IllegalOperationError("Only registered drivers can sign up as one - set your driver status on your profile");
   //Check to see if there was already a signup
   const prevSignup = await TripSignUp.findOne({
     where: {
@@ -719,6 +836,7 @@ async function tripSignup(userId, tripId) {
     userId: userId,
     tripId: tripId,
     tripRole: "Participant",
+    driver,
   });
   return signup;
 }
@@ -747,8 +865,10 @@ async function confirmSignup(signup, confirmJson) {
   if (!signature || signature.length > MAX_SIGNATURE)
     throw new InvalidDataError(`Signature must be 1-${MAX_SIGNATURE} characters`);
   const trip = await Trip.findByPk(signup.tripId);
-  if (!["Pre-Trip", "Post-Trip"].includes(trip.status) || !["Selected", "Waitlisted"].includes(signup.status))
-    throw new IllegalOperationError("Only selected or waitlisted participants can sign the waiver, before attendance is taken");
+  //Open covers drivers leaders selected before the lottery
+  const canSign = (["Pre-Trip", "Post-Trip"].includes(trip.status) && ["Selected", "Waitlisted"].includes(signup.status))
+    || (trip.status === "Open" && signup.status === "Selected");
+  if (!canSign) throw new IllegalOperationError("Only selected or waitlisted participants can sign the waiver, before attendance is taken");
   if (signup.waiver) throw new IllegalOperationError("You have already signed the waiver for this trip");
   signup.waiver = { signature, signedAt: new Date().toISOString() };
   signup.confirmed = true;
@@ -902,6 +1022,7 @@ export default {
   getTripData,
   createUser,
   addPhone,
+  setDriverSeats,
   createTrip,
   getTripParticipants, 
   getPossibleParticipantEmails,
@@ -914,6 +1035,7 @@ export default {
   removeParticipant,
   addByEmail,
   getWaivers,
+  selectDrivers,
   runTrip,
   cancelTrip,
   doAttendance,
@@ -925,4 +1047,5 @@ export default {
   getUnpaidAttendance,
   tripPrice,
   listervAdd,
+  LISTSERV_FILE,
 };

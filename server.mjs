@@ -19,6 +19,7 @@ const {
   getTripData,
   createUser,
   addPhone,
+  setDriverSeats,
   createTrip,
   getTripParticipants,
   getPossibleParticipantEmails,
@@ -29,6 +30,7 @@ const {
   removeParticipant,
   addByEmail,
   getWaivers,
+  selectDrivers,
   runLottery,
   cancelTrip,
   doAttendance,
@@ -43,6 +45,9 @@ import jobs from "./server_jobs.mjs";
 //Trip notification emails. These never throw - see email-client/mailer.mjs.
 import {
   notifyLottery,
+  notifyDriversSelected,
+  notifyDriverSignupsConverted,
+  notifyDriverReport,
   notifyWaitlistPromotion,
   notifyAttendance,
   notifyTripCancellation
@@ -363,7 +368,7 @@ tripRouter.get(
 tripRouter.post(
   "/signup",
   asyncHandler(async (req, res) => {
-    await tripSignup(req.userId, req.tripId);
+    await tripSignup(req.userId, req.tripId, req.body);
     res.sendStatus(200);
   })
 );
@@ -389,7 +394,8 @@ tripRouter.post(
 tripRouter.post(
   "/lead/alter",
   asyncHandler(async (req, res) => {
-    await tripUpdate(req.Trip, req.body);
+    const { converted } = await tripUpdate(req.Trip, req.body);
+    await notifyDriverSignupsConverted(req.Trip, converted);
     res.sendStatus(200);
   })
 );
@@ -403,8 +409,10 @@ tripRouter.post(
 tripRouter.post(
   "/lead/lottery",
   asyncHandler(async (req, res) => {
-    const results = await runLottery(req.Trip);
+    const { driverReport, ...results } = await runLottery(req.Trip);
     await notifyLottery(req.Trip, results);
+    if (req.Trip.driversWanted || ["preSelected", "selected", "waitlisted", "notSelected"].some((k) => driverReport[k].length))
+      await notifyDriverReport(req.Trip, driverReport);
     res.status(200).json(results);
   })
 );
@@ -413,6 +421,14 @@ tripRouter.post(
   asyncHandler(async (req, res) => {
     const result = await addParticipant(req.Trip, req.body);
     await notifyWaitlistPromotion(req.Trip, result.added);
+    res.status(200).json(result);
+  })
+);
+tripRouter.post(
+  "/lead/select-drivers",
+  asyncHandler(async (req, res) => {
+    const result = await selectDrivers(req.Trip, req.body);
+    await notifyDriversSelected(req.Trip, result.selected);
     res.status(200).json(result);
   })
 );
@@ -485,6 +501,13 @@ userRouter.get(
   "/profile",
   asyncHandler(async (req, res) => {
     res.status(200).json(await getUserData(req.User));
+  })
+);
+userRouter.post(
+  "/driver",
+  asyncHandler(async (req, res) => {
+    await setDriverSeats(req.User, req.body);
+    res.sendStatus(200);
   })
 );
 userRouter.post(

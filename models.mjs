@@ -43,6 +43,12 @@ User.init(
             allowNull: false,
             defaultValue: 1,
         },
+        //Seats in their car, driver's included, if registered as a SafeDrive-certified driver; 0 otherwise
+        driverSeats: {
+            type: DataTypes.INTEGER,
+            allowNull: false,
+            defaultValue: 0,
+        },
         hasWaiver: {
             type: DataTypes.BOOLEAN,
             allowNull: false,
@@ -121,6 +127,12 @@ Trip.init(
         waitlistSize: {
             type: DataTypes.INTEGER,
             validate: { min: 0 }, //null means unlimited - everyone not selected waits
+        },
+        //Whether leaders want student drivers; lets registered drivers sign up as one
+        driversWanted: {
+            type: DataTypes.BOOLEAN,
+            allowNull: false,
+            defaultValue: false,
         },
         class: {
             type: DataTypes.STRING(1),
@@ -207,6 +219,12 @@ TripSignUp.init(
             type: DataTypes.BOOLEAN,
             defaultValue: false, 
         },
+        //Signed up as a driver: only users with driverSeats > 0, on trips with driversWanted
+        driver: {
+            type: DataTypes.BOOLEAN,
+            allowNull: false,
+            defaultValue: false,
+        },
         //Null until signed, then { signature, signedAt } - signing is confirming (see queries.confirmSignup)
         waiver: {
             type: DataTypes.JSON,
@@ -222,13 +240,17 @@ TripSignUp.init(
     }
 );
 
-//Overrides default values of status, needPaperwork, confirmed, and paid to null for leaders
+//Overrides default values of status, needPaperwork, confirmed, and paid to null for leaders, and
+//clears driver and waiver. Only reliable on create: an update writes just the fields changed
+//before this runs, so queries.addLeader sets the same values itself when converting a signup
 TripSignUp.beforeValidate((inst) => {
     if (inst.tripRole === 'Leader') {
         inst.status = null;
         inst.needPaperwork = null;
         inst.confirmed = null;
         inst.paid = null;
+        inst.driver = false;
+        inst.waiver = null;
     }
 });
 

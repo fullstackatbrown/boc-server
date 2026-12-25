@@ -11,8 +11,11 @@ const tripUrl = (trip) => `${SITE}/trips/view?id=${trip.id}`;
 //Trips recur seasonally, so the year matters
 const when = (trip) => moment(trip.plannedDate).format("dddd, MMMM D, YYYY");
 const SIGNOFF = "See you outside,\nThe Brown Outing Club";
+const WEBSITE_SIGNOFF = "Still pushing bits,\nThe Brown Outing Club Website";
 //Where participants pay. Also hardcoded in project-boc's SignupButton.tsx.
 const STORE_URL = "https://payment.brown.edu/C20460_ustores/web/store_cat.jsp?STOREID=2&CATID=396";
+//The club's listserv. Also in project-boc's get-involved page, which sends people here to join.
+const LISTSERV_GROUP_URL = "https://groups.google.com/a/group.brown.edu/g/boc/";
 //The club's own inbox (receipts reach us through it). Replies go here when no trip, and so no leader, is known.
 const CLUB_EMAIL = "outing@brown.edu";
 
@@ -60,7 +63,7 @@ const waitlisted = (trip) => ({
   subject: `WAITLISTED - ${trip.tripName}`,
   text: `You are currently on the waitlist for ${trip.tripName} on ${when(trip)}. While you weren't directly selected, spots open up pretty regularly and your odds of getting on the trip if you're still interested are probably better than you think. 
 
-If you're still interested, please *confirm your interest* via the [trip page](${tripUrl(trip)}) (you'll need to be signed in to the site with your Brown account to see the Confirm button). Confirming your interest now will give you priority over all other waitlisted participants who have not done so. 
+If you're still interested, please *confirm your interest* via the [trip page](${tripUrl(trip)}) (you'll need to be signed in to the site with your Brown account to see the Confirm button). Confirming your interest now will give you priority over all other waitlisted participants who have not done so. However, please note that confirming your interest means you *would most likely come on the trip if offerred a spot*, so refrain from doing so if you believe you are more likely to make other plans at this point.  
 
 If you do not end up with a spot on the trip, we're sorry we weren't able to bring you with us! To compensate, your odds of getting on the next trip you sign up for will be increased.
 
@@ -76,12 +79,61 @@ We're sorry we weren't able to bring you with us; to compensate, your odds of ge
 ${SIGNOFF}`,
 });
 
+//To drivers a leader locks in before the lottery runs - so not `selected`, which says the
+//lottery has run. Same plain register as `selected`, for the same reason.
+const driverSelected = (trip) => ({
+  subject: `SELECTED AS A DRIVER - ${trip.tripName}`,
+  text: `Thanks for signing up to drive for ${trip.tripName} (${when(trip)})! The trip's leaders have selected you as a driver, so you have a spot on the trip.
+
+To keep it, please sign the waiver and confirm on the [trip page](${tripUrl(trip)}). You'll need to be signed in to the site with your Brown account to see the Confirm button. As a driver selected for the trip, the trip leaders are now accepting participants with the assumption that they can fill your car seats; *if you can no longer make it, the trips' leaders need to know as a soon as possible so they can try to find a replacement driver!* To do so, cancel on the trip page (the same one you signed up on) and let the trip leaders know with an email.
+
+Thanks for driving for us; it's a massive help! Questions? Just reply to this email, and it will go straight to the trip leaders.
+
+${SIGNOFF}`,
+});
+
+//To drivers whose driver signups became normal ones because the leaders turned Drivers
+//Wanted off (only possible before any driver was selected)
+const driverSignupConverted = (trip) => ({
+  subject: `Your signup for ${trip.tripName}`,
+  text: `The leaders of ${trip.tripName} (${when(trip)}) are no longer looking for drivers, so your driver signup has been changed to a regular signup. You're still signed up for the trip, and you'll hear from us once the lottery has run.
+
+Any questions, just reply to this email, and it will go straight to the trip's leaders.
+
+${SIGNOFF}`,
+});
+
+//To the leaders once the lottery has run: where every driver ended up, and registered drivers
+//who signed up without the driver button, as people to ask if the trip is short. It is the
+//record of who signed up to drive, since the lottery turns those signups regular - see
+//queries.driverReport.
+const STATUS_NOTE = { "Selected": "on the trip", "Waitlisted": "on the waitlist", "Not Selected": "not selected" };
+const driverLine = (d) => `${d.firstName} ${d.lastName} - ${d.email} - ${d.driverSeats} seats` +
+  (d.status ? ` (${STATUS_NOTE[d.status]})` : "");
+const driverSection = (heading, list) => `*${heading}*\n${list.length ? list.map(driverLine).join("\n") : "None"}`;
+const driverReport = (trip, report) => ({
+  subject: `Drivers for ${trip.tripName}`,
+  text: `The lottery for ${trip.tripName} (${when(trip)}) has run. Here is where everyone who signed up to drive stands, with how many seats (driver's included) each one's car has.
+
+${driverSection("Selected as drivers before the lottery", report.preSelected)}
+
+${driverSection("Selected in the lottery", report.selected)}
+
+${driverSection("On the waitlist", report.waitlisted)}
+${report.notSelected.length ? `\n${driverSection("Not selected (the waitlist was full)", report.notSelected)}\n` : ""}
+${driverSection("Registered drivers who signed up without the driver button", report.others)}
+
+Only the drivers selected before the lottery are on the trip as drivers. Everyone else above is now a regular participant, including those selected in the lottery and on the waitlist; the last group are registered drivers who chose not to sign up as one, but may be willing to drive if the trip needs it. To make any of them a driver on the trip, use Add Participants on the [trip page](${tripUrl(trip)}) and add them by email with the Driver switch on - this works for people already on the trip, too.
+
+${WEBSITE_SIGNOFF}`,
+});
+
 //Same register as `selected`, for the same reason
 const promoted = (trip) => ({
   subject: `You have a spot on ${trip.tripName}!`,
-  text: `A spot opened up on ${trip.tripName} (${when(trip)}), and it's yours - you've been moved off the waitlist.
+  text: `A spot opened up on ${trip.tripName} (${when(trip)}), and it's yours - you've been moved off the waitlist!
 
-If you haven't already, please confirm on the [trip page](${tripUrl(trip)}) so the leaders know you're coming. You'll need to be signed in to the site with your Brown account to see the Confirm button. If some time passes without a confirmation, the spot may be passed along to the next person on the waitlist; if you're no longer interested, please cancel on the same page instead.
+If you haven't already, please sign the waiver and confirm on the [trip page](${tripUrl(trip)}) so the leaders know you're coming. You'll need to be signed in to the site with your Brown account to see the Confirm button. If some time passes without a confirmation, the spot may be passed along to the next person on the waitlist; if you're no longer interested, please cancel on the same page instead.
 
 The leaders will send trip details (meeting time, what to bring) before the day. Any questions, just reply to this email, and it will go straight to them.
 
@@ -145,7 +197,8 @@ ${participants.map((p) => `${p.firstName} ${p.lastName} - ${p.email}`).join("\n"
 
 The [trip page](${tripUrl(trip)}) shows who has paid, and updates within minutes of a Marketplace checkout. If someone shows you a receipt the site never matched, an admin can mark them paid by hand.
 
-The Brown Outing Club website`,
+
+${WEBSITE_SIGNOFF}`,
 });
 
 //To the account a receipt was matched to by name alone (see queries.applyPayment). Confirms
@@ -194,8 +247,27 @@ If the trip went ahead anyway, or this wasn't meant to happen, reply to this ema
 
 To avoid this in future, run the lottery from the trip page before the trip date.
 
-The Brown Outing Club website`,
+${WEBSITE_SIGNOFF}`,
 });
+
+//Weekly, to the club inbox: who signed up for the listserv on the site, split by whether the
+//group let them join themselves. The site only knows they were sent to the group, not that
+//they finished, so it says "sent".
+const listservReport = (signups) => {
+  const list = (direct) => signups.filter((s) => s.direct === direct).map((s) => s.email).join("\n") || "None";
+  return {
+    subject: `Listserv signups this week (${signups.length})`,
+    text: `These people signed up for the BOC listserv on the website this week. The site sends everyone to the [Google Group](${LISTSERV_GROUP_URL}) to finish: Brown members can join it themselves, and everyone else sends a request that a manager approves in Google Groups.
+
+*Brown members, sent to join directly*
+${list(true)}
+
+*Everyone else, sent to ask to join (approve their requests in Google Groups)*
+${list(false)}
+
+${WEBSITE_SIGNOFF}`,
+  };
+};
 
 //Deliberately links to the trips page, not the trip page: by the time this sends, the
 //trip has been deleted and its page would 404.
@@ -234,7 +306,7 @@ const quotaExceeded = (trip, subject, count) => ({
 
 Whatever you did on the site (lottery, adding from the waitlist, attendance, cancellation) *did* go through - only the email didn't. The people affected are listed on the [trip page](${tripUrl(trip)}); please reach them yourselves, or wait for the limit to reset (it is a rolling 24 hours) before running the next email-sending action.
 
-The Brown Outing Club website`,
+${WEBSITE_SIGNOFF}`,
 });
 
 //For the four route-triggered senders: sends to each group, then tells the leaders
@@ -252,6 +324,23 @@ export async function notifyLottery(trip, { accepted, waitlisted: waited, notAcc
     [waited, waitlisted(trip)],
     [notAccepted, notSelected(trip)],
   ]);
+}
+
+//To the leaders themselves, so no BCC and no CC, like the unpaid handoff
+export async function notifyDriverReport(trip, report) {
+  const leaders = await getLeaderEmails(trip);
+  if (leaders.length === 0) return;
+  await sendMail({ to: leaders, ...driverReport(trip, report) });
+}
+
+export async function notifyDriverSignupsConverted(trip, emails) {
+  if (emails.length === 0) return;
+  await sendGroups(trip, await getLeaderEmails(trip), [[emails, driverSignupConverted(trip)]]);
+}
+
+export async function notifyDriversSelected(trip, emails) {
+  if (emails.length === 0) return;
+  await sendGroups(trip, await getLeaderEmails(trip), [[emails, driverSelected(trip)]]);
 }
 
 //Takes a list of emails, not one address, so a batch waitlist add sends one message
@@ -304,4 +393,9 @@ export async function notifyPaymentUnmatched(receipt, { knownAccount = false } =
 export async function notifyAutoDeletion(trip, leaders, signups) {
   if (leaders.length === 0) return;
   await sendMail({ to: leaders, replyTo: CLUB_EMAIL, ...autoDeleted(trip, signups) });
+}
+
+//To the club inbox, not to anyone who signed up - so To, with no BCC
+export async function notifyListservSignups(signups) {
+  await sendMail({ to: CLUB_EMAIL, ...listservReport(signups) });
 }
