@@ -50,7 +50,7 @@ const selected = (trip) => ({
   subject: `SELECTED - ${trip.tripName}`,
   text: `The lottery for ${trip.tripName} (${when(trip)}) has run, and you have a spot on the trip!
 
-To keep it, please confirm on the [trip page](${tripUrl(trip)}). You'll need to be signed in to the site with your Brown account to see the Confirm button. Spots that are still unconfirmed a couple of days before the trip may be offered to those on the waitlist.
+To keep it, please confirm on the [trip page](${tripUrl(trip)}). You'll need to be signed in to the site with your Brown account to see the Confirm button. Spots that are still unconfirmed a couple days or so before the trip may be offered to those on the waitlist.
 
 If you can no longer make it, please cancel on that same page so your spot can go to someone else.
 
