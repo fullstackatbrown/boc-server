@@ -50,7 +50,7 @@ const selected = (trip) => ({
   subject: `SELECTED - ${trip.tripName}`,
   text: `The lottery for ${trip.tripName} (${when(trip)}) has run, and you have a spot on the trip!
 
-To keep it, please confirm on the [trip page](${tripUrl(trip)}). You'll need to be signed in to the site with your Brown account to see the Confirm button. Spots that are still unconfirmed a couple days or so before the trip may be offered to those on the waitlist.
+To keep it, please confirm on the [trip page](${tripUrl(trip)}). You'll need to be signed in to the site with your Brown account to see the Confirm button. Spots that are still unconfirmed a couple of days before the trip may be offered to those on the waitlist.
 
 If you can no longer make it, please cancel on that same page so your spot can go to someone else.
 
@@ -61,9 +61,9 @@ ${SIGNOFF}`,
 
 const waitlisted = (trip) => ({
   subject: `WAITLISTED - ${trip.tripName}`,
-  text: `You are currently on the waitlist for ${trip.tripName} on ${when(trip)}. While you weren't directly selected, spots open up pretty regularly and your odds of getting on the trip if you're still interested are probably better than you think. 
+  text: `You are currently on the waitlist for ${trip.tripName} on ${when(trip)}. While you weren't directly selected, spots open up pretty regularly, and your odds of getting on the trip if you're still interested are probably better than you think.
 
-If you're still interested, please *confirm your interest* via the [trip page](${tripUrl(trip)}) (you'll need to be signed in to the site with your Brown account to see the Confirm button). Confirming your interest now will give you priority over all other waitlisted participants who have not done so. However, please note that confirming your interest means you *would most likely come on the trip if offerred a spot*, so refrain from doing so if you believe you are more likely to make other plans at this point.  
+If you're still interested, please *confirm your interest* via the [trip page](${tripUrl(trip)}) (you'll need to be signed in to the site with your Brown account to see the Confirm button). Confirming your interest now will give you priority over all other waitlisted participants who have not done so. However, please note that confirming your interest means you *would most likely come on the trip if offered a spot*, so refrain from doing so if you believe you are more likely to make other plans at this point.
 
 If you do not end up with a spot on the trip, we're sorry we weren't able to bring you with us! To compensate, your odds of getting on the next trip you sign up for will be increased.
 
@@ -85,7 +85,7 @@ const driverSelected = (trip) => ({
   subject: `SELECTED AS A DRIVER - ${trip.tripName}`,
   text: `Thanks for signing up to drive for ${trip.tripName} (${when(trip)})! The trip's leaders have selected you as a driver, so you have a spot on the trip.
 
-To keep it, please sign the waiver and confirm on the [trip page](${tripUrl(trip)}). You'll need to be signed in to the site with your Brown account to see the Confirm button. As a driver selected for the trip, the trip leaders are now accepting participants with the assumption that they can fill your car seats; *if you can no longer make it, the trips' leaders need to know as a soon as possible so they can try to find a replacement driver!* To do so, cancel on the trip page (the same one you signed up on) and let the trip leaders know with an email.
+To keep it, please sign the waiver and confirm on the [trip page](${tripUrl(trip)}). You'll need to be signed in to the site with your Brown account to see the Confirm button. Now that you've been selected as a driver, the trip leaders are accepting participants on the assumption that they can fill your car's seats; *if you can no longer make it, the trip's leaders need to know as soon as possible so they can try to find a replacement driver!* To do so, cancel on the trip page (the same one you signed up on) and let the trip leaders know with an email.
 
 Thanks for driving for us; it's a massive help! Questions? Just reply to this email, and it will go straight to the trip leaders.
 
@@ -123,7 +123,7 @@ ${driverSection("On the waitlist", report.waitlisted)}
 ${report.notSelected.length ? `\n${driverSection("Not selected (the waitlist was full)", report.notSelected)}\n` : ""}
 ${driverSection("Registered drivers who signed up without the driver button", report.others)}
 
-Only the drivers selected before the lottery are on the trip as drivers. Everyone else above is now a regular participant, including those selected in the lottery and on the waitlist; the last group are registered drivers who chose not to sign up as one, but may be willing to drive if the trip needs it. To make any of them a driver on the trip, use Add Participants on the [trip page](${tripUrl(trip)}) and add them by email with the Driver switch on - this works for people already on the trip, too.
+Only the drivers selected before the lottery are on the trip as drivers. Everyone else above is now a regular participant, including those selected in the lottery and on the waitlist; the last group are registered drivers who chose not to sign up to drive, but may be willing to drive if the trip needs it. To make any of them a driver on the trip, use Add Participants on the [trip page](${tripUrl(trip)}) and add them by email with the Driver switch on - this works for people already on the trip, too.
 
 ${WEBSITE_SIGNOFF}`,
 });
@@ -170,7 +170,7 @@ const paymentDue = (trip) => ({
 
 ${howToPay(trip)}
 
-The [trip page](${tripUrl(trip)}) will show you as paid within a few minutes of checkout. Until then, you'll get one of these a day. 
+The [trip page](${tripUrl(trip)}) will show you as paid within a few minutes of checkout. Until then, you'll get one of these a day.
 
 If you believe you have already paid, you probably did so with an email address not linked to your BOC account (a personal or alias address). In this case (or any other case where you believe you have already paid), please reply to this with your Marketplace order number, and the trip's leaders will sort it out. In the future, please check out with your unaliased Brown or RISD email address so we can properly match your payments.
 
@@ -229,7 +229,7 @@ What to do depends on what you paid for:
 ${knownAccount ? "" : `
 *A trip you're signed up for on the website* -> you must have checked out with an email other than your account's (a personal address or an alias, perhaps). Reply to this email saying you paid with a different address, and give the email address on your account; we'll match this payment to it. To avoid this next time, check out on Brown Marketplace with your account's email address.
 `}
-*A trip you haven't yet been selected for, or recorded as attending* -> contact your trip's leaders, so they can mark you as paid once you're recorded as a participant.
+*A trip you haven't yet been selected for, or recorded as attending* -> contact your trip's leaders so they can mark you as paid once you're recorded as a participant.
 
 *None of the above* -> please reply to this email and briefly explain the situation; something we didn't anticipate has happened.
 
